@@ -41,3 +41,5 @@ DATA_DIR = os.getenv("DATA_DIR", "/data")
 UPLOAD_SECRET = os.getenv("UPLOAD_SECRET", "")  # /me-upload uchun maxfiy kalit
 GEMINI_CHUNK_SEC = int(os.getenv("GEMINI_CHUNK_SEC", "900"))     # 15 daqiqalik bo'laklar
 GEMINI_CHUNK_PAUSE = int(os.getenv("GEMINI_CHUNK_PAUSE", "30"))  # bo'laklar orasida kutish (s)
+# Interval bilan joylash navbati (restartdan keyin ham saqlanadi)
+QUEUE_DIR = os.path.join(DATA_DIR, "queue")

@@ -77,6 +77,7 @@ UPLOAD_LIMIT = 2000 * MB if config.TELEGRAM_API_SERVER else 50 * MB
 
 class Flow(StatesGroup):
     count = State()
+    timing = State()
     mode = State()
     dest = State()
     caption = State()
@@ -190,9 +191,35 @@ async def got_video(m: Message, state: FSMContext):
 
 @router.callback_query(Flow.count, F.data.startswith("c:"))
 async def set_count(c: CallbackQuery, state: FSMContext):
-    await state.update_data(count=int(c.data[2:]))
+    await state.update_data(count=int(c.data[2:]), interval_h=0)
+    await c.answer()
+    if ig:
+        await state.set_state(Flow.timing)
+        return await c.message.edit_text(
+            "Instagram'ga qanday joylansin?\n\n"
+            "⚡ <b>Darhol</b> — hammasi hozir ketma-ket.\n"
+            "⏱ <b>Interval</b> — birinchisi hozir, qolganlari oraliq bilan "
+            "(Instagram bir xil vaqtdagi nusxalarni kamroq tarqatadi, trial limiti ham tejaladi).",
+            parse_mode="HTML",
+            reply_markup=kb([
+                [("⚡ Darhol hammasi", "t:0")],
+                [("⏱ Har 1 soatda", "t:1"), ("⏱ Har 3 soatda", "t:3")],
+                [("📅 Har kuni (24 soat) — tavsiya", "t:24")],
+            ]),
+        )
+    await ask_mode(c.message, state)
+
+
+@router.callback_query(Flow.timing, F.data.startswith("t:"))
+async def set_timing(c: CallbackQuery, state: FSMContext):
+    await state.update_data(interval_h=int(c.data[2:]))
+    await c.answer()
+    await ask_mode(c.message, state)
+
+
+async def ask_mode(msg: Message, state: FSMContext):
     await state.set_state(Flow.mode)
-    await c.message.edit_text(
+    await msg.edit_text(
         "Rejimni tanlang:\n\n"
         "🔒 <b>Lossless</b> — kadrlar 100% o'zgarmaydi, faqat metadata va fayl xeshi yangi.\n\n"
         "✨ <b>Light</b> — ko'zga sezilmaydigan o'zgarishlar (crop 1-2%, rang, tezlik ±1.5%), "
@@ -228,17 +255,31 @@ async def set_dest(c: CallbackQuery, state: FSMContext):
     await state.update_data(dest=dest)
     await state.set_state(Flow.caption)
     data = await state.get_data()
-    rows = [[("Captionsiz", "cap:none")]]
+    rows = [
+        [("🤖 AI yozsin — videoni ko'rib (tavsiya)", "cap:ai")],
+        [("✍️ Qo'lda yozaman", "cap:manual")],
+    ]
     if data.get("orig_caption"):
-        rows.insert(0, [("Video captionini ishlatish", "cap:orig")])
-    await c.message.edit_text("Instagram uchun caption yozib yuboring yoki tanlang:", reply_markup=kb(rows))
+        rows.append([("Video captionini ishlatish", "cap:orig")])
+    rows.append([("Captionsiz", "cap:none")])
+    await c.message.edit_text(
+        "Instagram caption:\n\n"
+        "🤖 <b>AI</b> — Gemini videoni ko'rib-eshitib hook, asosiy fikr, CTA va hashtaglar bilan yozadi.\n"
+        "✍️ <b>Qo'lda</b> — o'zingiz yozib yuborasiz.",
+        parse_mode="HTML",
+        reply_markup=kb(rows),
+    )
 
 
 @router.callback_query(Flow.caption, F.data.startswith("cap:"))
 async def caption_btn(c: CallbackQuery, state: FSMContext):
     data = await state.get_data()
     await c.answer()
-    caption = data.get("orig_caption", "") if c.data == "cap:orig" else ""
+    if c.data == "cap:manual":
+        return await c.message.edit_text("✍️ Caption matnini yozib yuboring:")
+    if c.data == "cap:ai" and not config.GEMINI_API_KEY:
+        return await c.message.edit_text("GEMINI_API_KEY sozlanmagan — caption'ni qo'lda yozib yuboring:")
+    caption = {"cap:orig": data.get("orig_caption", ""), "cap:ai": AI_CAPTION}.get(c.data, "")
     await start_job(c.message, c.bot, state, dest=data["dest"], caption=caption)
 
 
@@ -283,6 +324,16 @@ async def process(status: Message, bot: Bot, data: dict):
             else:
                 await bot.download(data["file_id"], destination=src)
 
+            if data.get("caption") == AI_CAPTION:
+                await say("🤖 AI caption yozilmoqda (videoni ko'ryapti)...")
+                try:
+                    data["caption"] = await clipper.ai_caption(src, job_dir)
+                    await status.answer(f"🤖 AI caption:\n\n{data['caption']}")
+                except Exception as e:
+                    logging.warning("AI caption xatosi: %s", e)
+                    data["caption"] = ""
+                    await status.answer(f"⚠️ AI caption yozilmadi ({str(e)[:150]}) — captionsiz joylanadi.")
+
             await say(f"⚙️ {data['count']} ta nusxa tayyorlanmoqda ({data['mode']})...")
             variants = await make_variants(src, data["count"], data["mode"], job_dir)
 
@@ -300,6 +351,17 @@ async def process(status: Message, bot: Bot, data: dict):
                     )
 
             lines = []
+            interval = int(data.get("interval_h") or 0)
+            if dest in ("ig", "both") and ig and interval and len(variants) > 1:
+                # 1-nusxa hozir, qolganlari navbatga
+                line, _ = await post_one(variants[0], data.get("caption", ""))
+                lines.append(f"1: {line}")
+                plan = schedule_rest(variants[1:], data.get("caption", ""), status.chat.id, interval)
+                lines += [f"{i}: ⏳ {t}" for i, t in enumerate(plan, 2)]
+                ok = 1 if line.startswith("✅") else 0
+                await say(f"✅ Tayyor: {len(variants)} ta nusxa.\nTrial Reels: {ok} ta joylandi, "
+                          f"{len(plan)} ta navbatda (har {interval} soatda)\n\n" + "\n".join(lines))
+                return
             if dest in ("ig", "both") and ig:
                 for i, v in enumerate(variants, 1):
                     await say("\n".join(lines + [f"🧪 Instagram: {i}/{len(variants)} yuklanmoqda..."]))
@@ -336,6 +398,118 @@ async def process(status: Message, bot: Bot, data: dict):
         shutil.rmtree(job_dir, ignore_errors=True)
 
 
+AI_CAPTION = "__AI__"
+QUEUE = Path(config.QUEUE_DIR)
+TZ = __import__("datetime").timezone(__import__("datetime").timedelta(hours=5))  # Toshkent
+
+
+async def post_one(path: Path, caption: str) -> tuple[str, bool]:
+    """Bitta nusxani Trial Reel qilib joylaydi. (natija matni, limitga yetdimi)"""
+    if not PUBLIC_BASE:
+        return "❌ PUBLIC_DOMAIN sozlanmagan", False
+    name = f"{uuid.uuid4().hex}.mp4"
+    PUBLIC_FILES[name] = path
+    try:
+        media_id = await ig.post_trial_reel(path, caption, config.TRIAL_STRATEGY, f"{PUBLIC_BASE}/f/{name}")
+        return f"✅ {await ig.permalink(media_id) or media_id}", False
+    except InstagramError as e:
+        low = str(e).lower()
+        return f"❌ {e}", ("maximum" in low or "максимальн" in low)
+    finally:
+        PUBLIC_FILES.pop(name, None)
+
+
+def schedule_rest(files: list[Path], caption: str, chat_id: int, interval_h: int) -> list[str]:
+    """Fayllarni doimiy diskka ko'chirib, joylash vaqtini yozib qo'yadi."""
+    import time
+    from datetime import datetime
+    QUEUE.mkdir(parents=True, exist_ok=True)
+    need = sum(f.stat().st_size for f in files)
+    store = QUEUE if shutil.disk_usage(QUEUE).free > need + 50 * MB else WORK / "queue_tmp"
+    store.mkdir(parents=True, exist_ok=True)
+    plan = []
+    now = time.time()
+    for k, f in enumerate(files, 1):
+        item_id = uuid.uuid4().hex[:10]
+        dst = store / f"{item_id}.mp4"
+        shutil.move(str(f), dst)
+        due = now + k * interval_h * 3600
+        (QUEUE / f"{item_id}.json").write_text(json.dumps(
+            {"file": str(dst), "caption": caption, "chat_id": chat_id, "due": due}
+        ))
+        plan.append(datetime.fromtimestamp(due, TZ).strftime("%d.%m %H:%M"))
+    if store != QUEUE:
+        logging.warning("Volume'da joy yetmadi — navbat fayllari vaqtinchalik diskda")
+    return plan
+
+
+async def queue_worker(bot: Bot):
+    """Har 30 soniyada navbatni tekshirib, vaqti kelganlarini joylaydi."""
+    import time
+    while True:
+        await asyncio.sleep(30)
+        if not ig or not QUEUE.exists():
+            continue
+        for meta in sorted(QUEUE.glob("*.json")):
+            try:
+                item = json.loads(meta.read_text())
+            except Exception:
+                meta.unlink(missing_ok=True)
+                continue
+            if item["due"] > time.time():
+                continue
+            path = Path(item["file"])
+            if not path.exists():
+                meta.unlink(missing_ok=True)
+                await bot.send_message(item["chat_id"], "⚠️ Navbatdagi nusxa fayli topilmadi (bot qayta ishga tushgan).")
+                continue
+            async with job_lock:
+                line, limit_hit = await post_one(path, item.get("caption", ""))
+            if limit_hit:
+                item["due"] = time.time() + 24 * 3600   # ertaga qayta urinamiz
+                meta.write_text(json.dumps(item))
+                await bot.send_message(item["chat_id"], "⛔ Trial limiti tugagan — bu nusxa 24 soatdan keyin qayta joylanadi.")
+                continue
+            meta.unlink(missing_ok=True)
+            path.unlink(missing_ok=True)
+            left = len(list(QUEUE.glob("*.json")))
+            await bot.send_message(item["chat_id"], f"🕒 Navbatdagi Trial Reel: {line}\nNavbatda qoldi: {left}",
+                                   disable_web_page_preview=True)
+
+
+@router.message(Command("navbat"))
+async def show_queue(m: Message):
+    if not allowed(m.from_user):
+        return
+    from datetime import datetime
+    items = []
+    for meta in sorted(QUEUE.glob("*.json")) if QUEUE.exists() else []:
+        try:
+            items.append(json.loads(meta.read_text()))
+        except Exception:
+            pass
+    if not items:
+        return await m.answer("Navbat bo'sh.")
+    items.sort(key=lambda x: x["due"])
+    lines = [f"• {datetime.fromtimestamp(i['due'], TZ).strftime('%d.%m %H:%M')}" for i in items]
+    await m.answer("⏳ Navbatdagi Trial Reels:\n" + "\n".join(lines) + "\n\n/navbat_tozala — hammasini bekor qilish")
+
+
+@router.message(Command("navbat_tozala"))
+async def clear_queue(m: Message):
+    if not allowed(m.from_user):
+        return
+    n = 0
+    for meta in QUEUE.glob("*.json") if QUEUE.exists() else []:
+        try:
+            Path(json.loads(meta.read_text())["file"]).unlink(missing_ok=True)
+        except Exception:
+            pass
+        meta.unlink(missing_ok=True)
+        n += 1
+    await m.answer(f"🗑 Navbatdan {n} ta nusxa o'chirildi.")
+
+
 async def main():
     session = None
     if config.TELEGRAM_API_SERVER:
@@ -344,6 +518,7 @@ async def main():
     dp = Dispatcher()
     dp.include_router(router)
     await start_file_server()
+    asyncio.create_task(queue_worker(bot))
     # Flood control bo'lsa — qulamasdan, har safar uzoqroq kutib qayta urinadi
     backoff = 0
     while True:

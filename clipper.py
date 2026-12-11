@@ -522,3 +522,34 @@ async def cut_from_file(src: Path, clip: dict, work: Path) -> Path:
         str(raw),
     )
     return await _finish(raw, win_start, clip, work)
+
+
+CAPTION_PROMPT = """You are an Instagram SMM copywriter for an Uzbek audience.
+Watch and LISTEN to this Reels video and write its Instagram caption in Uzbek (Latin script), based strictly on what is actually said and shown.
+Structure:
+1. First line: a strong hook (question or bold statement), max 10 words.
+2. 2-3 short lines with the main value / idea from the video (no invented facts or numbers).
+3. One call-to-action line (e.g. ask to comment, save or follow).
+4. A blank line, then 5-8 relevant hashtags (mix of Uzbek and English).
+Plain, natural language, max 600 characters, at most 2 emojis. Return ONLY the caption text."""
+
+
+async def ai_caption(src: Path, work: Path) -> str:
+    """Videoni ko'rib-eshitib Instagram caption yozadi."""
+    import base64
+    proxy = await _proxy(src, work)
+    if proxy.stat().st_size > 18 * 1024 * 1024:
+        raise ClipError("video juda uzun — AI caption uchun 3 daqiqagacha bo'lsin")
+    body = {
+        "contents": [{"parts": [
+            {"inline_data": {"mime_type": "video/mp4", "data": base64.b64encode(proxy.read_bytes()).decode()}},
+            {"text": CAPTION_PROMPT},
+        ]}],
+        "generationConfig": {"temperature": 0.7},
+    }
+    data = await _gemini(body)
+    try:
+        text = "".join(p.get("text", "") for p in data["candidates"][0]["content"]["parts"]).strip()
+    except (KeyError, IndexError):
+        raise ClipError("Gemini caption qaytarmadi")
+    return text.strip('"').strip()[:2200]
