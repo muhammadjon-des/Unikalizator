@@ -4,7 +4,10 @@ Ovoz (gap) saqlanadi, muzika past ovozda; gap bo'lganda muzika avtomatik pasayad
 
 /data/music/<papka>/trek.mp3
 """
+import array
+import asyncio
 import json
+import math
 import random
 import shutil
 import uuid
@@ -90,14 +93,76 @@ async def _duration(path: Path, run) -> float:
     return float(json.loads(out)["format"].get("duration") or 0)
 
 
+
+STEP = 0.5  # energiya o'lchash qadami, soniya
+
+
+async def _energy(track: Path) -> list[float]:
+    """Trekning har 0.5 s dagi ovoz kuchi (RMS). Natija trek yonida keshlanadi."""
+    cache = track.with_name(track.name + ".energy.json")
+    if cache.exists():
+        try:
+            return json.loads(cache.read_text())
+        except Exception:
+            pass
+    sr = 4000
+    proc = await asyncio.create_subprocess_exec(
+        "ffmpeg", "-v", "error", "-i", str(track), "-ac", "1", "-ar", str(sr), "-f", "s16le", "-",
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+    raw, _ = await proc.communicate()
+    a = array.array("h"); a.frombytes(raw[: len(raw) // 2 * 2])
+    n = int(sr * STEP)
+    out = []
+    for i in range(0, len(a) - n + 1, n):
+        seg = a[i:i + n]
+        out.append(round(math.sqrt(sum(x * x for x in seg) / n), 1))
+    try:
+        cache.write_text(json.dumps(out))
+    except Exception:
+        pass
+    return out
+
+
+async def best_start(track: Path, vdur: float, mdur: float) -> float:
+    """Ekspert reelslaridagidek: muzika 1-soniyadanoq "ichida" bo'lsin — jim/past intro tashlanadi,
+    video uzunligidagi eng bir tekis va to'liq qismdan boshlanadi (keskin drop/pasayishsiz)."""
+    try:
+        e = await _energy(track)
+    except Exception:
+        e = []
+    if len(e) < 4:
+        return 0.0
+    loud = sorted(x for x in e if x > 0)
+    med = loud[len(loud) // 2] if loud else 0
+    if med <= 0:
+        return 0.0
+    # 1) asosiy qism qayerdan boshlanadi: kuch mediana*0.6 dan oshgan birinchi joy (intro tashlanadi)
+    body = next((i for i, x in enumerate(e) if x >= 0.6 * med), 0)
+    w = max(int(vdur / STEP), 1)
+    last = len(e) - w
+    if last <= body:  # trek qisqa — asosiy qism boshidan (oxirida loop bo'ladi)
+        return round(body * STEP, 2)
+    # 2) oyna bahosi: o'rtacha kuch yuqori, lekin keskin sakrash/pasayish kam (nutq ostida bir tekis fon)
+    cands = []
+    for i in range(body, last + 1):
+        win = e[i:i + w]
+        mean = sum(win) / w
+        dips = sum(1 for x in win if x < 0.45 * med)
+        cands.append((mean * (1 - dips / w), i))
+    best = max(c for c, _ in cands)
+    good = [i for c, i in cands if c >= 0.9 * best]
+    # nusxalar bir xil bo'lmasin: munosib joylardan tasodifiy, lekin taktga yaqin (0.5 s)
+    return round(random.choice(good) * STEP, 2)
+
+
 async def apply(video: Path, track: Path, work: Path, run, has_audio: bool, volume: float) -> Path:
     vdur = await _duration(video, run)
     mdur = await _duration(track, run)
-    start = random.uniform(0, max(mdur - vdur - 2, 0)) if mdur > vdur + 4 else 0
+    start = await best_start(track, vdur, mdur)
     fade_st = max(vdur - 1.5, 0)
     out = work / f"{video.stem}_m{uuid.uuid4().hex[:4]}.mp4"
     music = (f"[1:a]atrim=start={start:.2f},asetpts=PTS-STARTPTS,"
-             f"volume={volume:.2f},afade=t=out:st={fade_st:.2f}:d=1.5[m]")
+             f"volume={volume:.2f},afade=t=in:st=0:d=0.3,afade=t=out:st={fade_st:.2f}:d=1.5[m]")
     if has_audio:
         fc = (f"{music};[0:a]asplit=2[v1][v2];"
               "[m][v1]sidechaincompress=threshold=0.03:ratio=8:attack=20:release=400[md];"
