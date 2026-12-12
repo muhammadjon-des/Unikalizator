@@ -364,13 +364,21 @@ async def got_video(m: Message, state: FSMContext):
         )
     await state.set_data({"file_id": media.file_id, "orig_caption": m.caption or ""})
     await state.set_state(Flow.count)
-    await m.reply("Nechta nusxa?", reply_markup=kb([[("3", "c:3"), ("4", "c:4"), ("5", "c:5")]]))
+    await m.reply("Nechta nusxa?", reply_markup=kb([
+        [("3", "c:3"), ("4", "c:4"), ("5", "c:5")],
+        [("🎬 Nusxasiz — faqat muzika, yozuv, caption", "c:1")],
+    ]))
 
 
 @router.callback_query(Flow.count, F.data.startswith("c:"))
 async def set_count(c: CallbackQuery, state: FSMContext):
     await state.update_data(count=int(c.data[2:]), interval_h=0)
     await c.answer()
+    if c.data == "c:1":  # nusxa qilinmaydi — asl video ustiga faqat muzika/yozuv/caption
+        await state.update_data(mode="orig")
+        if not ig:
+            return await ask_caption(c.message, state, dest="tg")
+        return await ask_dest(c.message, state)
     if ig:
         await state.set_state(Flow.timing)
         return await c.message.edit_text(
@@ -413,9 +421,14 @@ async def set_mode(c: CallbackQuery, state: FSMContext):
     await c.answer()
     if not ig:
         return await ask_caption(c.message, state, dest="tg")
+    await ask_dest(c.message, state)
+
+
+async def ask_dest(msg: Message, state: FSMContext):
+    data = await state.get_data()
     await state.set_state(Flow.dest)
-    await c.message.edit_text(
-        "Nusxalarni qayerga?",
+    await msg.edit_text(
+        "Videoni qayerga?" if data.get("count") == 1 else "Nusxalarni qayerga?",
         reply_markup=kb([
             [("📩 Telegram'ga", "d:tg")],
             [("🧪 Instagram Trial Reels", "d:ig")],
@@ -594,8 +607,13 @@ async def process(status: Message, bot: Bot, data: dict):
                         data["caption"] = ""
                     await status.answer(f"⚠️ AI yozuv/caption yozilmadi ({str(e)[:150]}) — ularsiz davom etaman.")
 
-            await say(f"⚙️ {data['count']} ta nusxa tayyorlanmoqda ({data['mode']})...")
-            variants = await make_variants(src, data["count"], data["mode"], job_dir)
+            if data["mode"] == "orig":
+                one = job_dir / f"v1_{uuid.uuid4().hex[:8]}.mp4"
+                shutil.copy(src, one)
+                variants = [one]
+            else:
+                await say(f"⚙️ {data['count']} ta nusxa tayyorlanmoqda ({data['mode']})...")
+                variants = await make_variants(src, data["count"], data["mode"], job_dir)
             vol = float(data.get("music_vol") or 0)
             if vol:
                 picks = music.pick(len(variants), data.get("music_folder"))
