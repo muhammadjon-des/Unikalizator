@@ -1,30 +1,88 @@
 """
-Muzika kutubxonasi va videoga fon muzikasi qo'yish.
+Muzika kutubxonasi (papkalar bilan) va videoga fon muzikasi qo'yish.
 Ovoz (gap) saqlanadi, muzika past ovozda; gap bo'lganda muzika avtomatik pasayadi (ducking).
+
+/data/music/<papka>/trek.mp3
 """
 import json
 import random
+import shutil
 import uuid
 from pathlib import Path
 
 import config
 
 MUSIC_DIR = Path(config.DATA_DIR) / "music"
+EXPERT = "Ekspert videolar uchun"
+OTHER = "Boshqa"
+INBOX = "Yangi (saralanmagan)"
+AUDIO_EXT = (".mp3", ".m4a", ".aac", ".ogg", ".wav", ".opus", ".flac")
+STATE = MUSIC_DIR / "_upload.json"
 
 
-def tracks() -> list[Path]:
+def _migrate():
+    """Eski versiyada papkasiz saqlangan treklar -> 'Boshqa'."""
     if not MUSIC_DIR.exists():
-        return []
-    return sorted(p for p in MUSIC_DIR.iterdir() if p.suffix.lower() in (".mp3", ".m4a", ".aac", ".ogg", ".wav", ".opus", ".flac"))
+        return
+    loose = [p for p in MUSIC_DIR.iterdir() if p.is_file() and p.suffix.lower() in AUDIO_EXT]
+    if loose:
+        (MUSIC_DIR / OTHER).mkdir(parents=True, exist_ok=True)
+        for p in loose:
+            shutil.move(str(p), MUSIC_DIR / OTHER / p.name)
 
 
-def pick(n: int) -> list[Path]:
-    """n ta nusxaga — iloji boricha takrorlanmaydigan treklar."""
-    t = tracks()
+def folders() -> dict[str, list[Path]]:
+    _migrate()
+    out = {}
+    if MUSIC_DIR.exists():
+        for d in sorted(p for p in MUSIC_DIR.iterdir() if p.is_dir()):
+            t = sorted(p for p in d.iterdir() if p.suffix.lower() in AUDIO_EXT)
+            if t:
+                out[d.name] = t
+    return out
+
+
+def tracks(folder: str | None = None) -> list[Path]:
+    f = folders()
+    if folder:
+        return f.get(folder, [])
+    return [p for ts in f.values() for p in ts]
+
+
+def pick(n: int, folder: str | None = None) -> list[Path]:
+    t = tracks(folder)
     if not t:
         return []
     random.shuffle(t)
     return [t[i % len(t)] for i in range(n)]
+
+
+# ---- yuklash rejimi: /papka -> keyingi audio/video fayllar shu papkaga ----
+def upload_folder() -> str | None:
+    try:
+        return json.loads(STATE.read_text()).get("folder")
+    except Exception:
+        return None
+
+
+def set_upload_folder(name: str | None):
+    MUSIC_DIR.mkdir(parents=True, exist_ok=True)
+    if name:
+        STATE.write_text(json.dumps({"folder": name}))
+    else:
+        STATE.unlink(missing_ok=True)
+
+
+def safe_name(name: str) -> str:
+    name = name.replace("/", "_").replace("\\", "_").strip() or f"{uuid.uuid4().hex[:6]}.mp3"
+    return name
+
+
+async def extract_audio(video: Path, dst: Path, run) -> Path:
+    """mp4 dan audio (mp3) ajratib olish."""
+    dst = dst.with_suffix(".mp3")
+    await run("ffmpeg", "-y", "-v", "error", "-i", str(video), "-vn", "-c:a", "libmp3lame", "-b:a", "192k", str(dst))
+    return dst
 
 
 async def _duration(path: Path, run) -> float:
@@ -35,14 +93,12 @@ async def _duration(path: Path, run) -> float:
 async def apply(video: Path, track: Path, work: Path, run, has_audio: bool, volume: float) -> Path:
     vdur = await _duration(video, run)
     mdur = await _duration(track, run)
-    # trekning tasodifiy joyidan boshlaymiz (boshidagi sokin joyni o'tkazib)
     start = random.uniform(0, max(mdur - vdur - 2, 0)) if mdur > vdur + 4 else 0
     fade_st = max(vdur - 1.5, 0)
     out = work / f"{video.stem}_m{uuid.uuid4().hex[:4]}.mp4"
     music = (f"[1:a]atrim=start={start:.2f},asetpts=PTS-STARTPTS,"
              f"volume={volume:.2f},afade=t=out:st={fade_st:.2f}:d=1.5[m]")
     if has_audio:
-        # gap paytida muzika pasayadi (sidechain), keyin ovoz bilan aralashtiriladi
         fc = (f"{music};[0:a]asplit=2[v1][v2];"
               "[m][v1]sidechaincompress=threshold=0.03:ratio=8:attack=20:release=400[md];"
               "[v2][md]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[a]")
@@ -55,3 +111,41 @@ async def apply(video: Path, track: Path, work: Path, run, has_audio: bool, volu
     )
     video.unlink(missing_ok=True)
     return out
+
+
+# ---- Gemini bilan saralash ----
+SORT_PROMPT = """You are a music supervisor for Uzbek "expert" talking-head Instagram Reels.
+Reference creators: Asror Iskandarov (energetic trend/profile analysis, numbered reasons, ~1.9 words/s),
+Humoyun Sobirov (short punchy podcast clips, results + numbers, fast 2.4 words/s),
+Shaha Dolimov (slow, reflective life lessons, stories, metaphors).
+In these videos the SPEECH is the main thing; music is only a quiet background bed.
+
+Listen to this track and decide if it fits as background music for such expert videos.
+Good fit: instrumental (no vocals or only wordless pads), steady, not too busy, does not fight with speech
+(lo-fi, corporate/motivational, ambient, cinematic piano/strings, light hip-hop beat).
+Bad fit: sung lyrics/rap vocals, meme/comedy sounds, aggressive drops, very loud EDM, festive/kids music.
+
+Return ONLY JSON:
+{"fits_expert": true, "vocals": false, "mood": "energetik" | "o'ychan" | "motivatsion" | "boshqa",
+ "best_for": "Asror" | "Humoyun" | "Shaha" | "hech biri", "reason": "<one short Uzbek sentence>"}"""
+
+
+async def classify(track: Path, work: Path, run, gemini, parse) -> dict:
+    """Trekning 45 soniyalik parchasini Gemini'ga eshittiradi."""
+    import base64
+    clip = work / f"probe_{uuid.uuid4().hex[:6]}.mp3"
+    dur = await _duration(track, run)
+    st = max(min(dur * 0.3, dur - 45), 0)
+    await run("ffmpeg", "-y", "-v", "error", "-ss", f"{st:.1f}", "-i", str(track), "-t", "45",
+              "-ac", "1", "-c:a", "libmp3lame", "-b:a", "64k", str(clip))
+    body = {
+        "contents": [{"parts": [
+            {"inline_data": {"mime_type": "audio/mpeg", "data": base64.b64encode(clip.read_bytes()).decode()}},
+            {"text": SORT_PROMPT},
+        ]}],
+        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2},
+    }
+    data = await gemini(body)
+    text = "".join(p.get("text", "") for p in data["candidates"][0]["content"]["parts"])
+    clip.unlink(missing_ok=True)
+    return parse(text)

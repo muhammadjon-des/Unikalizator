@@ -181,38 +181,121 @@ async def got_music(m: Message):
     a = m.audio or m.document
     if a.file_size and a.file_size > 30 * MB:
         return await m.answer("Trek 30 MB dan katta bo'lmasin.")
-    music.MUSIC_DIR.mkdir(parents=True, exist_ok=True)
-    if len(music.tracks()) >= 20:
-        return await m.answer("Kutubxonada 20 ta trek bor. /muzika_tozala bilan tozalang.")
-    name = (getattr(a, "file_name", None) or f"{uuid.uuid4().hex[:6]}.mp3").replace("/", "_")
+    folder = music.upload_folder() or music.INBOX
+    d = music.MUSIC_DIR / folder
+    d.mkdir(parents=True, exist_ok=True)
+    name = music.safe_name(getattr(a, "file_name", None) or (a.title if getattr(a, "title", None) else "") or "")
     if "." not in name:
         name += ".mp3"
-    dst = music.MUSIC_DIR / name
+    dst = d / name
     f = await m.bot.get_file(a.file_id)
     if config.TELEGRAM_API_SERVER:
         shutil.copy(f.file_path, dst)
     else:
         await m.bot.download(a.file_id, destination=dst)
-    await m.answer(f"🎵 Saqlandi: {name}\nKutubxonada {len(music.tracks())} ta trek. /muzika — ro'yxat")
+    await m.answer(f"🎵 «{folder}» papkasiga saqlandi: {name}")
+
+
+async def save_video_as_music(m: Message, folder: str):
+    """Yuklash rejimida kelgan mp4 -> audio ajratib, papkaga."""
+    media = m.video or m.document
+    d = music.MUSIC_DIR / folder
+    d.mkdir(parents=True, exist_ok=True)
+    work = WORK / uuid.uuid4().hex
+    work.mkdir(parents=True, exist_ok=True)
+    try:
+        src = work / "v.mp4"
+        f = await m.bot.get_file(media.file_id)
+        if config.TELEGRAM_API_SERVER:
+            shutil.copy(f.file_path, src)
+        else:
+            await m.bot.download(media.file_id, destination=src)
+        base = music.safe_name(getattr(media, "file_name", None) or f"video_{uuid.uuid4().hex[:5]}")
+        dst = await music.extract_audio(src, d / Path(base).stem, clipper._run)
+        await m.answer(f"🎵 Videodan muzika ajratildi → «{folder}»: {dst.name}")
+    except Exception as e:
+        await m.answer(f"❌ Videodan audio olinmadi: {str(e)[:200]}")
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+@router.message(Command("papka"))
+async def start_upload(m: Message):
+    if not allowed(m.from_user):
+        return
+    name = (m.text or "").split(maxsplit=1)[1].strip() if len((m.text or "").split(maxsplit=1)) > 1 else music.INBOX
+    music.set_upload_folder(music.safe_name(name))
+    await m.answer(
+        f"📂 Yuklash rejimi: «{music.upload_folder()}»\n"
+        "Endi yuborgan mp3 va mp4 fayllaringiz shu papkaga muzika sifatida saqlanadi "
+        "(mp4 dan ovoz ajratib olinadi).\n/papka_tugat — tugatish"
+    )
+
+
+@router.message(Command("papka_tugat"))
+async def stop_upload(m: Message):
+    if not allowed(m.from_user):
+        return
+    music.set_upload_folder(None)
+    await m.answer("✅ Yuklash rejimi tugadi. Endi videolar yana unikalizatorga ketadi.\n"
+                   "/saralash — yangi treklarni ekspert videolarga mosligi bo'yicha ajratish")
 
 
 @router.message(Command("muzika"))
 async def list_music(m: Message):
     if not allowed(m.from_user):
         return
-    t = music.tracks()
-    if not t:
-        return await m.answer("🎵 Kutubxona bo'sh. Mp3 yoki audio fayllarni shu yerga yuboring (5-10 ta).")
-    await m.answer("🎵 Muzikalar:\n" + "\n".join(f"{i}. {p.name}" for i, p in enumerate(t, 1))
-                   + "\n\n/muzika_tozala — hammasini o'chirish")
+    f = music.folders()
+    if not f:
+        return await m.answer("🎵 Kutubxona bo'sh. /papka bilan yuklash rejimini yoqib, mp3/mp4 yuboring.")
+    out = []
+    for name, ts in f.items():
+        out.append(f"📂 {name} ({len(ts)}):\n" + "\n".join(f"  • {p.stem}" for p in ts[:25]))
+    await m.answer("\n\n".join(out)[:4000] + "\n\n/saralash · /muzika_tozala")
+
+
+@router.message(Command("saralash"))
+async def sort_music(m: Message):
+    """Yangi (va papkasiz) treklarni Gemini eshitib, ekspert videolarga mosini ajratadi."""
+    if not allowed(m.from_user):
+        return
+    todo = music.tracks(music.INBOX)
+    if not todo:
+        return await m.answer(f"«{music.INBOX}» papkasi bo'sh — saralashga trek yo'q.")
+    status = await m.answer(f"🎧 {len(todo)} ta trek tinglanmoqda...")
+    work = WORK / uuid.uuid4().hex
+    work.mkdir(parents=True, exist_ok=True)
+    good, bad = [], []
+    try:
+        for i, t in enumerate(todo, 1):
+            try:
+                await status.edit_text(f"🎧 {i}/{len(todo)}: {t.stem[:40]}")
+            except Exception:
+                pass
+            try:
+                r = await music.classify(t, work, clipper._run, clipper._gemini, clipper._parse_json)
+            except Exception as e:
+                bad.append(f"⚠️ {t.stem} — tinglab bo'lmadi ({str(e)[:60]})")
+                continue
+            fits = bool(r.get("fits_expert")) and not r.get("vocals")
+            folder = music.EXPERT if fits else music.OTHER
+            (music.MUSIC_DIR / folder).mkdir(parents=True, exist_ok=True)
+            shutil.move(str(t), music.MUSIC_DIR / folder / t.name)
+            line = f"{t.stem} — {r.get('mood', '')}, {r.get('best_for', '')}: {r.get('reason', '')}"
+            (good if fits else bad).append(("✅ " if fits else "➖ ") + line)
+            await asyncio.sleep(4)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    text = (f"🎵 Saralandi.\n\n📂 {music.EXPERT} ({len(good)}):\n" + "\n".join(good)
+            + f"\n\n📂 {music.OTHER} ({len(bad)}):\n" + "\n".join(bad))
+    await status.edit_text(text[:4000])
 
 
 @router.message(Command("muzika_tozala"))
 async def clear_music(m: Message):
     if not allowed(m.from_user):
         return
-    for p in music.tracks():
-        p.unlink(missing_ok=True)
+    shutil.rmtree(music.MUSIC_DIR, ignore_errors=True)
     await m.answer("🗑 Muzika kutubxonasi tozalandi.")
 
 
@@ -223,6 +306,9 @@ async def got_video(m: Message, state: FSMContext):
     media = m.video or m.document
     if m.document and not (m.document.mime_type or "").startswith("video"):
         return await m.answer("Bu video emas.")
+    up = music.upload_folder()
+    if up:
+        return await save_video_as_music(m, up)
     pending = load_pending(m.chat.id)
     if pending:
         if media.file_size and media.file_size > DOWNLOAD_LIMIT:
@@ -367,26 +453,41 @@ async def set_overlay(c: CallbackQuery, state: FSMContext):
 
 async def ask_music(msg: Message, state: FSMContext):
     data = await state.get_data()
-    n = len(music.tracks())
-    if not n:
+    f = {k: v for k, v in music.folders().items() if k != music.INBOX}
+    if not f:
         return await start_job(msg, msg.bot, state, dest=data["dest"], caption=data.get("caption", ""))
     await state.set_state(Flow.music)
     await msg.edit_text(
-        f"🎵 Fon muzikasi qo'shaymi? Kutubxonada {n} ta trek bor — har nusxaga boshqasi tushadi.\n"
-        "Ovozingiz saqlanadi, muzika gap paytida avtomatik pasayadi.",
-        reply_markup=kb([
-            [("🎵 Ha, past ovozda (tavsiya)", "mu:0.18")],
-            [("🔊 Ha, balandroq", "mu:0.35")],
-            [("❌ Muzikasiz", "mu:0")],
-        ]),
+        "🎵 Fon muzikasi qo'shaymi?\nOvozingiz saqlanadi, gap paytida muzika avtomatik pasayadi.",
+        reply_markup=kb([[("🎵 Ha", "mu:yes")], [("❌ Muzikasiz", "mu:no")]]),
     )
 
 
 @router.callback_query(Flow.music, F.data.startswith("mu:"))
 async def set_music(c: CallbackQuery, state: FSMContext):
     await c.answer()
-    await state.update_data(music_vol=float(c.data[3:]))
     data = await state.get_data()
+    if c.data == "mu:no":
+        await state.update_data(music_vol=0, music_folder=None)
+        return await start_job(c.message, c.bot, state, dest=data["dest"], caption=data.get("caption", ""))
+    if c.data == "mu:yes":
+        f = {k: v for k, v in music.folders().items() if k != music.INBOX}
+        names = sorted(f, key=lambda k: (k != music.EXPERT, k))
+        await state.update_data(music_names=names)
+        rows = [[(f"{'🎓' if n == music.EXPERT else '📂'} {n} ({len(f[n])})", f"mf:{i}")] for i, n in enumerate(names)]
+        rows.append([("❌ Muzikasiz", "mu:no")])
+        return await c.message.edit_text("Qaysi papkadan? Bot har nusxaga shu papkadan boshqa trek qo'yadi.",
+                                         reply_markup=kb(rows))
+
+
+@router.callback_query(Flow.music, F.data.startswith("mf:"))
+async def set_music_folder(c: CallbackQuery, state: FSMContext):
+    await c.answer()
+    data = await state.get_data()
+    names = data.get("music_names") or []
+    i = int(c.data[3:])
+    folder = names[i] if i < len(names) else None
+    await state.update_data(music_vol=0.18, music_folder=folder)
     await start_job(c.message, c.bot, state, dest=data["dest"], caption=data.get("caption", ""))
 
 
@@ -452,7 +553,7 @@ async def process(status: Message, bot: Bot, data: dict):
             variants = await make_variants(src, data["count"], data["mode"], job_dir)
             vol = float(data.get("music_vol") or 0)
             if vol:
-                picks = music.pick(len(variants))
+                picks = music.pick(len(variants), data.get("music_folder"))
                 has_audio = (await probe(src))["has_audio"]
                 names = []
                 for i, (v, tr) in enumerate(zip(variants, picks)):
