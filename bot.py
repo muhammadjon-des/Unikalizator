@@ -302,6 +302,30 @@ async def sort_music(m: Message):
     await status.edit_text(text[:4000])
 
 
+@router.message(Command("ekspert_royxat"))
+async def set_expert_list(m: Message):
+    """Qo'lda saralash: har qatorda trek nomidan bo'lak. Mos kelganlar -> Ekspert,
+    Yangi/Ekspert papkasidagi qolganlar -> Boshqa."""
+    if not allowed(m.from_user):
+        return
+    keys = [l.strip().lower() for l in (m.text or "").splitlines()[1:] if l.strip()]
+    if not keys:
+        return await m.answer("Format: /ekspert_royxat va keyingi qatorlarda trek nomidan bo'laklar.")
+    pool = music.tracks(music.INBOX) + music.tracks(music.EXPERT) + music.tracks(music.OTHER)
+    good, other = [], []
+    for t in pool:
+        fits = any(k in t.stem.lower() for k in keys)
+        if not fits and t.parent.name == music.OTHER:
+            continue
+        folder = music.EXPERT if fits else music.OTHER
+        (music.MUSIC_DIR / folder).mkdir(parents=True, exist_ok=True)
+        if t.parent.name != folder:
+            shutil.move(str(t), music.MUSIC_DIR / folder / t.name)
+        (good if fits else other).append(t.stem)
+    await m.answer((f"🎓 {music.EXPERT} ({len(good)}):\n" + "\n".join("• " + x for x in good)
+                    + f"\n\n📂 {music.OTHER}ga o'tdi: {len(other)} ta")[:4000])
+
+
 @router.message(Command("muzika_tozala"))
 async def clear_music(m: Message):
     if not allowed(m.from_user):
