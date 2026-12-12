@@ -186,9 +186,15 @@ async def got_music(m: Message):
     folder = music.upload_folder() or music.INBOX
     d = music.MUSIC_DIR / folder
     d.mkdir(parents=True, exist_ok=True)
-    name = music.safe_name(getattr(a, "file_name", None) or (a.title if getattr(a, "title", None) else "") or "")
-    if "." not in name:
-        name += ".mp3"
+    title = getattr(a, "title", None)
+    perf = getattr(a, "performer", None)
+    nice = f"{perf} - {title}" if (title and perf) else title
+    name = music.safe_name(nice or getattr(a, "file_name", None) or "")
+    ext = Path(getattr(a, "file_name", None) or "x.mp3").suffix.lower()
+    if ext not in (".mp3", ".m4a", ".ogg", ".wav", ".aac", ".flac", ".opus"):
+        ext = ".mp3"
+    if not name.lower().endswith(ext):
+        name += ext
     dst = d / name
     f = await m.bot.get_file(a.file_id)
     if config.TELEGRAM_API_SERVER:
@@ -214,8 +220,9 @@ async def save_video_as_music(m: Message, folder: str):
             shutil.copy(f.file_path, src)
         else:
             await m.bot.download(media.file_id, destination=src)
-        base = music.safe_name(getattr(media, "file_name", None) or f"video_{uuid.uuid4().hex[:5]}")
-        dst = await music.extract_audio(src, d / Path(base).stem, clipper._run)
+        cap = next((l.strip(" 🍿🎬🎵") for l in (m.caption or "").splitlines() if len(l.strip()) > 3 and "http" not in l), "")
+        base = music.safe_name(cap[:60] or getattr(media, "file_name", None) or f"video_{uuid.uuid4().hex[:5]}")
+        dst = await music.extract_audio(src, d / (Path(base).stem if base.lower().endswith(".mp4") else base), clipper._run)
         await m.answer(f"🎵 Videodan muzika ajratildi → «{folder}»: {dst.name}")
     except Exception as e:
         await m.answer(f"❌ Videodan audio olinmadi: {str(e)[:200]}")
@@ -299,6 +306,13 @@ async def sort_music(m: Message):
 async def clear_music(m: Message):
     if not allowed(m.from_user):
         return
+    parts = (m.text or "").split(maxsplit=1)
+    if len(parts) > 1:
+        target = next((f for f in music.folders() if f.lower().startswith(parts[1].strip().lower())), None)
+        if not target:
+            return await m.answer("Bunday papka topilmadi. /muzika — papkalar ro'yxati")
+        shutil.rmtree(music.MUSIC_DIR / target, ignore_errors=True)
+        return await m.answer(f"🗑 «{target}» papkasi tozalandi.")
     shutil.rmtree(music.MUSIC_DIR, ignore_errors=True)
     await m.answer("🗑 Muzika kutubxonasi tozalandi.")
 

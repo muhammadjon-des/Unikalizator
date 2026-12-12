@@ -80,7 +80,7 @@ def safe_name(name: str) -> str:
 
 async def extract_audio(video: Path, dst: Path, run) -> Path:
     """mp4 dan audio (mp3) ajratib olish."""
-    dst = dst.with_suffix(".mp3")
+    dst = dst.parent / (dst.name + ".mp3")
     await run("ffmpeg", "-y", "-v", "error", "-i", str(video), "-vn", "-c:a", "libmp3lame", "-b:a", "192k", str(dst))
     return dst
 
