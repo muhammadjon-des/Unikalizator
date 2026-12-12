@@ -56,3 +56,4 @@ Video **public** yoki **unlisted** bo'lishi kerak (Gemini private videoni ko'rma
 - Nusxa sonidan keyin: **⚡ darhol** yoki interval — **har 1 soat / 3 soat / 24 soat**. Birinchisi darhol, qolganlari navbatga (`/data/queue`, restartdan keyin ham saqlanadi).
 - `/navbat` — navbatni ko'rish, `/navbat_tozala` — bekor qilish. Trial limiti tugasa, nusxa 24 soatdan keyin qayta urinadi.
 - Joylashdan oldin bot so'raydi: **video ustiga AI yozuv** qo'yilsinmi. Rozi bo'lsangiz, har bir nusxaga boshqa hook + emoji (Montserrat ExtraBold, qora yumaloq fon).
+- **Muzika**: mp3/audio fayllarni botga yuboring (20 tagacha, `/data/music`da saqlanadi). Joylashdan oldin bot so'raydi — har nusxaga boshqa trek, ovoz saqlanadi, gap paytida muzika pasayadi. `/muzika`, `/muzika_tozala`.

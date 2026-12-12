@@ -20,6 +20,7 @@ import config
 from instagram import InstagramClient, InstagramError
 import clipper
 import overlay
+import music
 from uniquifier import make_variants, probe
 
 logging.basicConfig(level=logging.INFO)
@@ -83,6 +84,7 @@ class Flow(StatesGroup):
     dest = State()
     caption = State()
     overlay = State()
+    music = State()
 
 
 def kb(rows):
@@ -166,6 +168,52 @@ async def me_photo(m: Message):
     else:
         await m.bot.download(m.photo[-1].file_id, destination=dst)
     await m.answer(f"✅ Saqlandi (jami {len(clipper.me_photos())} ta). Endi YouTube videolarda sizni o'zim taniyman.")
+
+
+def _is_audio_doc(m: Message) -> bool:
+    return bool(m.document and (m.document.mime_type or "").startswith("audio"))
+
+
+@router.message(F.audio | F.document.func(lambda d: (d.mime_type or "").startswith("audio")))
+async def got_music(m: Message):
+    if not allowed(m.from_user):
+        return
+    a = m.audio or m.document
+    if a.file_size and a.file_size > 30 * MB:
+        return await m.answer("Trek 30 MB dan katta bo'lmasin.")
+    music.MUSIC_DIR.mkdir(parents=True, exist_ok=True)
+    if len(music.tracks()) >= 20:
+        return await m.answer("Kutubxonada 20 ta trek bor. /muzika_tozala bilan tozalang.")
+    name = (getattr(a, "file_name", None) or f"{uuid.uuid4().hex[:6]}.mp3").replace("/", "_")
+    if "." not in name:
+        name += ".mp3"
+    dst = music.MUSIC_DIR / name
+    f = await m.bot.get_file(a.file_id)
+    if config.TELEGRAM_API_SERVER:
+        shutil.copy(f.file_path, dst)
+    else:
+        await m.bot.download(a.file_id, destination=dst)
+    await m.answer(f"🎵 Saqlandi: {name}\nKutubxonada {len(music.tracks())} ta trek. /muzika — ro'yxat")
+
+
+@router.message(Command("muzika"))
+async def list_music(m: Message):
+    if not allowed(m.from_user):
+        return
+    t = music.tracks()
+    if not t:
+        return await m.answer("🎵 Kutubxona bo'sh. Mp3 yoki audio fayllarni shu yerga yuboring (5-10 ta).")
+    await m.answer("🎵 Muzikalar:\n" + "\n".join(f"{i}. {p.name}" for i, p in enumerate(t, 1))
+                   + "\n\n/muzika_tozala — hammasini o'chirish")
+
+
+@router.message(Command("muzika_tozala"))
+async def clear_music(m: Message):
+    if not allowed(m.from_user):
+        return
+    for p in music.tracks():
+        p.unlink(missing_ok=True)
+    await m.answer("🗑 Muzika kutubxonasi tozalandi.")
 
 
 @router.message(F.video | F.document)
@@ -295,8 +343,7 @@ async def caption_text(m: Message, state: FSMContext):
 async def ask_overlay(msg: Message, state: FSMContext, dest: str, caption: str = ""):
     await state.update_data(dest=dest, caption=caption)
     if not config.GEMINI_API_KEY:
-        data = await state.get_data()
-        return await start_job(msg, msg.bot, state, dest=dest, caption=caption)
+        return await ask_music(msg, state)
     await state.set_state(Flow.overlay)
     data = await state.get_data()
     await msg.edit_text(
@@ -315,6 +362,30 @@ async def ask_overlay(msg: Message, state: FSMContext, dest: str, caption: str =
 async def set_overlay(c: CallbackQuery, state: FSMContext):
     await c.answer()
     await state.update_data(overlay=c.data == "ov:yes")
+    await ask_music(c.message, state)
+
+
+async def ask_music(msg: Message, state: FSMContext):
+    data = await state.get_data()
+    n = len(music.tracks())
+    if not n:
+        return await start_job(msg, msg.bot, state, dest=data["dest"], caption=data.get("caption", ""))
+    await state.set_state(Flow.music)
+    await msg.edit_text(
+        f"🎵 Fon muzikasi qo'shaymi? Kutubxonada {n} ta trek bor — har nusxaga boshqasi tushadi.\n"
+        "Ovozingiz saqlanadi, muzika gap paytida avtomatik pasayadi.",
+        reply_markup=kb([
+            [("🎵 Ha, past ovozda (tavsiya)", "mu:0.18")],
+            [("🔊 Ha, balandroq", "mu:0.35")],
+            [("❌ Muzikasiz", "mu:0")],
+        ]),
+    )
+
+
+@router.callback_query(Flow.music, F.data.startswith("mu:"))
+async def set_music(c: CallbackQuery, state: FSMContext):
+    await c.answer()
+    await state.update_data(music_vol=float(c.data[3:]))
     data = await state.get_data()
     await start_job(c.message, c.bot, state, dest=data["dest"], caption=data.get("caption", ""))
 
@@ -379,6 +450,16 @@ async def process(status: Message, bot: Bot, data: dict):
 
             await say(f"⚙️ {data['count']} ta nusxa tayyorlanmoqda ({data['mode']})...")
             variants = await make_variants(src, data["count"], data["mode"], job_dir)
+            vol = float(data.get("music_vol") or 0)
+            if vol:
+                picks = music.pick(len(variants))
+                has_audio = (await probe(src))["has_audio"]
+                names = []
+                for i, (v, tr) in enumerate(zip(variants, picks)):
+                    await say(f"🎵 {i + 1}/{len(variants)} nusxaga muzika qo'yilmoqda...")
+                    variants[i] = await music.apply(v, tr, job_dir, clipper._run, has_audio, vol)
+                    names.append(f"{i + 1}. {tr.stem}")
+                await status.answer("🎵 Muzikalar:\n" + "\n".join(names))
             if hooks:
                 for i, v in enumerate(variants):
                     await say(f"🔥 {i + 1}/{len(variants)} nusxaga yozuv qo'yilmoqda...")
