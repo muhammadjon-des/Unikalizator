@@ -174,7 +174,7 @@ def _is_audio_doc(m: Message) -> bool:
     return bool(m.document and (m.document.mime_type or "").startswith("audio"))
 
 
-@router.message(F.audio | F.document.func(lambda d: (d.mime_type or "").startswith("audio")))
+@router.message(F.audio | F.document.mime_type.startswith("audio"))
 async def got_music(m: Message):
     if not allowed(m.from_user):
         return
