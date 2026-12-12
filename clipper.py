@@ -121,9 +121,15 @@ class QuotaError(ClipError):
     pass
 
 
+_quota_skip: dict[str, float] = {}  # kunlik limiti tugagan model -> qachongacha chetlab o'tiladi
+
+
 async def _gemini(body: dict) -> dict:
     """Band bo'lsa qayta urinadi, daqiqalik limitda kutadi, zaxira modelga o'tadi."""
+    import time
     models = [config.GEMINI_MODEL] + [m for m in config.GEMINI_FALLBACK if m != config.GEMINI_MODEL]
+    fresh = [m for m in models if _quota_skip.get(m, 0) < time.time()]
+    models = fresh or models
     last = "noma'lum xato"
     async with httpx.AsyncClient(timeout=httpx.Timeout(900, connect=30)) as http:
         for model in models:
@@ -148,7 +154,8 @@ async def _gemini(body: dict) -> dict:
                         quota_waits += 1
                         await asyncio.sleep(65)
                         continue
-                    break  # bu modelda kvota tugadi — keyingi modelga
+                    _quota_skip[model] = time.time() + 3600
+                    break  # bu modelda kvota tugadi — 1 soat shu modelni chetlab o'tamiz
                 busy = r.status_code in (500, 503) or "demand" in low or "overloaded" in low
                 if not busy:
                     raise ClipError(f"Gemini ({model}): {last}")
