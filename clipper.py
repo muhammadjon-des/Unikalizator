@@ -553,3 +553,39 @@ async def ai_caption(src: Path, work: Path) -> str:
     except (KeyError, IndexError):
         raise ClipError("Gemini caption qaytarmadi")
     return text.strip('"').strip()[:2200]
+
+
+TEXTS_PROMPT = """You are a viral Instagram Reels copywriter for an Uzbek audience.
+Watch and LISTEN to this video. Base everything strictly on what is actually said and shown (no invented facts or numbers).
+Return ONLY JSON:
+{{"hooks": [...], "caption": "..."}}
+- "hooks": exactly {n} DIFFERENT on-screen hook texts in Uzbek (Latin script), one per video copy.
+  Each 3-6 words + 1-2 fitting emoji at the end. Each must use a different angle
+  (curiosity, money/result, mistake/warning, bold claim, question...). No quotes, no hashtags.
+- "caption": {caption_rule}"""
+
+
+async def ai_texts(src: Path, work: Path, n_hooks: int, want_caption: bool) -> dict:
+    """Bitta so'rovda: n ta turli hook (+ ixtiyoriy caption)."""
+    import base64
+    proxy = await _proxy(src, work)
+    if proxy.stat().st_size > 18 * 1024 * 1024:
+        raise ClipError("video juda uzun — AI uchun 3 daqiqagacha bo'lsin")
+    rule = ("Instagram caption: hook line, 2-3 short value lines, a CTA line, blank line, 5-8 hashtags; "
+            "max 600 chars, max 2 emoji." if want_caption else 'empty string ""')
+    body = {
+        "contents": [{"parts": [
+            {"inline_data": {"mime_type": "video/mp4", "data": base64.b64encode(proxy.read_bytes()).decode()}},
+            {"text": TEXTS_PROMPT.format(n=n_hooks, caption_rule=rule)},
+        ]}],
+        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.9},
+    }
+    data = await _gemini(body)
+    text = "".join(p.get("text", "") for p in data["candidates"][0]["content"]["parts"])
+    r = _parse_json(text)
+    hooks = [str(h).strip().strip('"') for h in (r.get("hooks") or []) if str(h).strip()]
+    if n_hooks and not hooks:
+        raise ClipError("Gemini hook qaytarmadi")
+    while n_hooks and len(hooks) < n_hooks:
+        hooks.append(hooks[len(hooks) % len(hooks)])
+    return {"hooks": hooks[:n_hooks], "caption": (r.get("caption") or "").strip()[:2200]}

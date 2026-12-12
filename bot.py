@@ -19,7 +19,8 @@ from aiogram.types import (
 import config
 from instagram import InstagramClient, InstagramError
 import clipper
-from uniquifier import make_variants
+import overlay
+from uniquifier import make_variants, probe
 
 logging.basicConfig(level=logging.INFO)
 router = Router()
@@ -81,6 +82,7 @@ class Flow(StatesGroup):
     mode = State()
     dest = State()
     caption = State()
+    overlay = State()
 
 
 def kb(rows):
@@ -234,7 +236,7 @@ async def set_mode(c: CallbackQuery, state: FSMContext):
     await state.update_data(mode=c.data[2:])
     await c.answer()
     if not ig:
-        return await start_job(c.message, c.bot, state, dest="tg")
+        return await ask_overlay(c.message, state, dest="tg")
     await state.set_state(Flow.dest)
     await c.message.edit_text(
         "Nusxalarni qayerga?",
@@ -251,7 +253,7 @@ async def set_dest(c: CallbackQuery, state: FSMContext):
     dest = c.data[2:]
     await c.answer()
     if dest == "tg":
-        return await start_job(c.message, c.bot, state, dest=dest)
+        return await ask_overlay(c.message, state, dest=dest)
     await state.update_data(dest=dest)
     await state.set_state(Flow.caption)
     data = await state.get_data()
@@ -280,14 +282,41 @@ async def caption_btn(c: CallbackQuery, state: FSMContext):
     if c.data == "cap:ai" and not config.GEMINI_API_KEY:
         return await c.message.edit_text("GEMINI_API_KEY sozlanmagan — caption'ni qo'lda yozib yuboring:")
     caption = {"cap:orig": data.get("orig_caption", ""), "cap:ai": AI_CAPTION}.get(c.data, "")
-    await start_job(c.message, c.bot, state, dest=data["dest"], caption=caption)
+    await ask_overlay(c.message, state, dest=data["dest"], caption=caption)
 
 
 @router.message(Flow.caption, F.text)
 async def caption_text(m: Message, state: FSMContext):
     data = await state.get_data()
     msg = await m.answer("⏳")
-    await start_job(msg, m.bot, state, dest=data["dest"], caption=m.text)
+    await ask_overlay(msg, state, dest=data["dest"], caption=m.text)
+
+
+async def ask_overlay(msg: Message, state: FSMContext, dest: str, caption: str = ""):
+    await state.update_data(dest=dest, caption=caption)
+    if not config.GEMINI_API_KEY:
+        data = await state.get_data()
+        return await start_job(msg, msg.bot, state, dest=dest, caption=caption)
+    await state.set_state(Flow.overlay)
+    data = await state.get_data()
+    await msg.edit_text(
+        "🔥 Video ustiga mavzuga mos viral yozuv chiqaraymi?\n\n"
+        f"AI videoni ko'rib, {data.get('count', 3)} ta nusxaning har biriga boshqacha hook + emoji yozadi "
+        "(masalan: «Daromad keltiradigan reelslar 💸»). Har xil yozuv Instagram uchun ham nusxalarni "
+        "bir-biridan farqli qiladi.",
+        reply_markup=kb([
+            [("✅ Ha, har biriga boshqa yozuv", "ov:yes")],
+            [("❌ Yo'q, yozuvsiz", "ov:no")],
+        ]),
+    )
+
+
+@router.callback_query(Flow.overlay, F.data.startswith("ov:"))
+async def set_overlay(c: CallbackQuery, state: FSMContext):
+    await c.answer()
+    await state.update_data(overlay=c.data == "ov:yes")
+    data = await state.get_data()
+    await start_job(c.message, c.bot, state, dest=data["dest"], caption=data.get("caption", ""))
 
 
 async def start_job(msg: Message, bot: Bot, state: FSMContext, dest: str, caption: str = ""):
@@ -324,18 +353,34 @@ async def process(status: Message, bot: Bot, data: dict):
             else:
                 await bot.download(data["file_id"], destination=src)
 
-            if data.get("caption") == AI_CAPTION:
-                await say("🤖 AI caption yozilmoqda (videoni ko'ryapti)...")
+            hooks = []
+            want_cap = data.get("caption") == AI_CAPTION
+            if want_cap or data.get("overlay"):
+                await say("🤖 AI videoni ko'ryapti (yozuv/caption)...")
                 try:
-                    data["caption"] = await clipper.ai_caption(src, job_dir)
-                    await status.answer(f"🤖 AI caption:\n\n{data['caption']}")
+                    t = await clipper.ai_texts(src, job_dir, data["count"] if data.get("overlay") else 0, want_cap)
+                    hooks = t["hooks"]
+                    if want_cap:
+                        data["caption"] = t["caption"]
+                    msg = []
+                    if hooks:
+                        msg.append("🔥 Yozuvlar:\n" + "\n".join(f"{i}. {h}" for i, h in enumerate(hooks, 1)))
+                    if want_cap:
+                        msg.append(f"🤖 Caption:\n\n{data['caption']}")
+                    if msg:
+                        await status.answer("\n\n".join(msg))
                 except Exception as e:
-                    logging.warning("AI caption xatosi: %s", e)
-                    data["caption"] = ""
-                    await status.answer(f"⚠️ AI caption yozilmadi ({str(e)[:150]}) — captionsiz joylanadi.")
+                    logging.warning("AI matn xatosi: %s", e)
+                    if want_cap:
+                        data["caption"] = ""
+                    await status.answer(f"⚠️ AI yozuv/caption yozilmadi ({str(e)[:150]}) — ularsiz davom etaman.")
 
             await say(f"⚙️ {data['count']} ta nusxa tayyorlanmoqda ({data['mode']})...")
             variants = await make_variants(src, data["count"], data["mode"], job_dir)
+            if hooks:
+                for i, v in enumerate(variants):
+                    await say(f"🔥 {i + 1}/{len(variants)} nusxaga yozuv qo'yilmoqda...")
+                    variants[i] = await overlay.apply(v, hooks[i], job_dir, clipper._run, probe)
 
             dest = data.get("dest", "tg")
             if dest in ("tg", "both"):

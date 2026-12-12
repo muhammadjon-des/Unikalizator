@@ -55,3 +55,4 @@ Video **public** yoki **unlisted** bo'lishi kerak (Gemini private videoni ko'rma
 - Caption bosqichida: **🤖 AI** (Gemini videoni ko'rib hook + fikr + CTA + hashtag yozadi), **✍️ qo'lda**, video captioni yoki captionsiz.
 - Nusxa sonidan keyin: **⚡ darhol** yoki interval — **har 1 soat / 3 soat / 24 soat**. Birinchisi darhol, qolganlari navbatga (`/data/queue`, restartdan keyin ham saqlanadi).
 - `/navbat` — navbatni ko'rish, `/navbat_tozala` — bekor qilish. Trial limiti tugasa, nusxa 24 soatdan keyin qayta urinadi.
+- Joylashdan oldin bot so'raydi: **video ustiga AI yozuv** qo'yilsinmi. Rozi bo'lsangiz, har bir nusxaga boshqa hook + emoji (Montserrat ExtraBold, qora yumaloq fon).

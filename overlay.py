@@ -1,0 +1,105 @@
+"""
+Video ustiga hook yozuvi (rasmdagidek: oq qalin matn, qora yumaloq fon, rangli emoji).
+Pillow bilan PNG chiziladi, ffmpeg bilan ustiga qo'yiladi.
+"""
+import re
+import textwrap
+import uuid
+from pathlib import Path
+
+from PIL import Image, ImageDraw, ImageFont
+
+HERE = Path(__file__).parent
+TEXT_FONT = HERE / "fonts" / "Montserrat.ttf"
+EMOJI_FONTS = [
+    "/usr/share/fonts/noto/NotoColorEmoji.ttf",
+    "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",
+]
+EMOJI_RE = re.compile(
+    "([\U0001F000-\U0001FAFF☀-➿⬀-⯿⌀-⏿️‍⃣\U0001F1E6-\U0001F1FF]+)"
+)
+
+
+def _text_font(size: int) -> ImageFont.FreeTypeFont:
+    f = ImageFont.truetype(str(TEXT_FONT), size)
+    try:
+        f.set_variation_by_name("ExtraBold")
+    except Exception:
+        pass
+    return f
+
+
+def _emoji_font():
+    for p in EMOJI_FONTS:
+        if Path(p).exists():
+            return ImageFont.truetype(p, 109)  # NotoColorEmoji faqat 109 px
+    return None
+
+
+def _segments(line: str):
+    for part in EMOJI_RE.split(line):
+        if part:
+            yield part, bool(EMOJI_RE.fullmatch(part))
+
+
+def _measure(line, tf, ef, size):
+    w = 0
+    for seg, is_emoji in _segments(line):
+        if is_emoji and ef:
+            w += int(size * 1.15) * max(1, len([c for c in seg if c not in "️‍"]))
+        else:
+            w += tf.getlength(seg)
+    return int(w)
+
+
+def render_png(text: str, width: int, out: Path) -> Path:
+    """Matnni video eniga mos shaffof PNG qilib chizadi."""
+    size = max(int(width * 0.065), 28)
+    tf, ef = _text_font(size), _emoji_font()
+    lines = textwrap.wrap(re.sub(r"\s+", " ", text).strip(), width=20)[:3] or [""]
+    pad_x, pad_y = int(size * 0.55), int(size * 0.32)
+    line_h = int(size * 1.25)
+    gap = int(size * 0.12)
+    widths = [_measure(l, tf, ef, size) for l in lines]
+    H = len(lines) * (line_h + 2 * pad_y) + (len(lines) - 1) * gap + 10
+    img = Image.new("RGBA", (width, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    y = 5
+    for line, lw in zip(lines, widths):
+        bw = lw + 2 * pad_x
+        x0 = (width - bw) // 2
+        d.rounded_rectangle((x0, y, x0 + bw, y + line_h + 2 * pad_y), radius=int(size * 0.45), fill=(0, 0, 0, 235))
+        x = x0 + pad_x
+        ty = y + pad_y
+        for seg, is_emoji in _segments(line):
+            if is_emoji and ef:
+                es = int(size * 1.1)
+                for ch in [c for c in seg if c not in "️‍"]:
+                    tmp = Image.new("RGBA", (140, 140), (0, 0, 0, 0))
+                    ImageDraw.Draw(tmp).text((0, 0), ch, font=ef, embedded_color=True)
+                    bbox = tmp.getbbox()
+                    if bbox:
+                        tmp = tmp.crop(bbox).resize((es, es), Image.LANCZOS)
+                        img.alpha_composite(tmp, (int(x), ty + int(line_h * 0.08)))
+                    x += int(size * 1.15)
+            else:
+                d.text((x, ty + int(size * 0.05)), seg, font=tf, fill="white")
+                x += tf.getlength(seg)
+        y += line_h + 2 * pad_y + gap
+    img.save(out)
+    return out
+
+
+async def apply(video: Path, text: str, work: Path, run, probe) -> Path:
+    """Videoga yozuvni qo'yadi (ekranning ~60% balandligida, rasmdagidek)."""
+    info = await probe(video)
+    png = render_png(text, info["width"], work / f"ov_{uuid.uuid4().hex[:6]}.png")
+    out = work / f"{video.stem}_hook.mp4"
+    await run(
+        "ffmpeg", "-y", "-v", "error", "-i", str(video), "-i", str(png),
+        "-filter_complex", "[0:v][1:v]overlay=(W-w)/2:H*0.60-h/2:format=auto,format=yuv420p",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
+        "-c:a", "copy", "-movflags", "+faststart", str(out),
+    )
+    video.unlink(missing_ok=True)
+    return out
