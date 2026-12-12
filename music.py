@@ -161,11 +161,14 @@ async def apply(video: Path, track: Path, work: Path, run, has_audio: bool, volu
     start = await best_start(track, vdur, mdur)
     fade_st = max(vdur - 1.5, 0)
     out = work / f"{video.stem}_m{uuid.uuid4().hex[:4]}.mp4"
+    # Har trek bir xil balandlikka keltiriladi (loudnorm), keyin nutq ostida ~5-6 dB pastroq turadi
+    target = -19 if has_audio else -14
     music = (f"[1:a]atrim=start={start:.2f},asetpts=PTS-STARTPTS,"
+             f"loudnorm=I={target}:TP=-2:LRA=11,aresample=48000,"
              f"volume={volume:.2f},afade=t=in:st=0:d=0.3,afade=t=out:st={fade_st:.2f}:d=1.5[m]")
     if has_audio:
         fc = (f"{music};[0:a]asplit=2[v1][v2];"
-              "[m][v1]sidechaincompress=threshold=0.03:ratio=8:attack=20:release=400[md];"
+              "[m][v1]sidechaincompress=threshold=0.05:ratio=3:attack=30:release=500[md];"
               "[v2][md]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[a]")
     else:
         fc = music.replace("[m]", "[a]")

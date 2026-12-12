@@ -532,7 +532,7 @@ async def set_music_folder(c: CallbackQuery, state: FSMContext):
     names = data.get("music_names") or []
     i = int(c.data[3:])
     folder = names[i] if i < len(names) else None
-    await state.update_data(music_vol=0.18, music_folder=folder)
+    await state.update_data(music_vol=1.0, music_folder=folder)
     await start_job(c.message, c.bot, state, dest=data["dest"], caption=data.get("caption", ""))
 
 
