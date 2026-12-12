@@ -412,7 +412,7 @@ async def set_mode(c: CallbackQuery, state: FSMContext):
     await state.update_data(mode=c.data[2:])
     await c.answer()
     if not ig:
-        return await ask_overlay(c.message, state, dest="tg")
+        return await ask_caption(c.message, state, dest="tg")
     await state.set_state(Flow.dest)
     await c.message.edit_text(
         "Nusxalarni qayerga?",
@@ -428,8 +428,10 @@ async def set_mode(c: CallbackQuery, state: FSMContext):
 async def set_dest(c: CallbackQuery, state: FSMContext):
     dest = c.data[2:]
     await c.answer()
-    if dest == "tg":
-        return await ask_overlay(c.message, state, dest=dest)
+    await ask_caption(c.message, state, dest)
+
+
+async def ask_caption(msg: Message, state: FSMContext, dest: str):
     await state.update_data(dest=dest)
     await state.set_state(Flow.caption)
     data = await state.get_data()
@@ -440,8 +442,9 @@ async def set_dest(c: CallbackQuery, state: FSMContext):
     if data.get("orig_caption"):
         rows.append([("Video captionini ishlatish", "cap:orig")])
     rows.append([("Captionsiz", "cap:none")])
-    await c.message.edit_text(
-        "Instagram caption:\n\n"
+    title = "Video tagiga tavsif (opisaniya)" if dest == "tg" else "Instagram caption"
+    await msg.edit_text(
+        f"{title}:\n\n"
         "🤖 <b>AI</b> — Gemini videoni ko'rib-eshitib hook, asosiy fikr, CTA va hashtaglar bilan yozadi.\n"
         "✍️ <b>Qo'lda</b> — o'zingiz yozib yuborasiz.",
         parse_mode="HTML",
@@ -454,7 +457,7 @@ async def caption_btn(c: CallbackQuery, state: FSMContext):
     data = await state.get_data()
     await c.answer()
     if c.data == "cap:manual":
-        return await c.message.edit_text("✍️ Caption matnini yozib yuboring:")
+        return await c.message.edit_text("✍️ Tavsif (caption) matnini yozib yuboring:")
     if c.data == "cap:ai" and not config.GEMINI_API_KEY:
         return await c.message.edit_text("GEMINI_API_KEY sozlanmagan — caption'ni qo'lda yozib yuboring:")
     caption = {"cap:orig": data.get("orig_caption", ""), "cap:ai": AI_CAPTION}.get(c.data, "")
@@ -618,7 +621,7 @@ async def process(status: Message, bot: Bot, data: dict):
                     # Fayl sifatida — Telegram hech narsani siqmaydi
                     await status.answer_document(
                         FSInputFile(v, filename=f"video_{i}.mp4"),
-                        caption=f"#{i}",
+                        caption=(f"#{i}\n\n{data['caption']}" if data.get("caption") else f"#{i}")[:1024],
                     )
 
             lines = []
