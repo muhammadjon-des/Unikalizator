@@ -90,14 +90,14 @@ def render_png(text: str, width: int, out: Path) -> Path:
     return out
 
 
-async def apply(video: Path, text: str, work: Path, run, probe) -> Path:
-    """Videoga yozuvni qo'yadi (ekranning ~60% balandligida, rasmdagidek)."""
+async def apply(video: Path, text: str, work: Path, run, probe, y: float = 0.60) -> Path:
+    """Videoga yozuvni qo'yadi. y — yozuv markazining balandligi (0 tepa, 1 past)."""
     info = await probe(video)
     png = render_png(text, info["width"], work / f"ov_{uuid.uuid4().hex[:6]}.png")
     out = work / f"{video.stem}_hook.mp4"
     await run(
         "ffmpeg", "-y", "-v", "error", "-i", str(video), "-i", str(png),
-        "-filter_complex", "[0:v][1:v]overlay=(W-w)/2:H*0.60-h/2:format=auto,format=yuv420p",
+        "-filter_complex", f"[0:v][1:v]overlay=(W-w)/2:max(H*{y:.3f}-h/2\\,0):format=auto,format=yuv420p",
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
         "-c:a", "copy", "-movflags", "+faststart", str(out),
     )

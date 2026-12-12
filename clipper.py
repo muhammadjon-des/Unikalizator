@@ -558,11 +558,15 @@ async def ai_caption(src: Path, work: Path) -> str:
 TEXTS_PROMPT = """You are a viral Instagram Reels copywriter for an Uzbek audience.
 Watch and LISTEN to this video. Base everything strictly on what is actually said and shown (no invented facts or numbers).
 Return ONLY JSON:
-{{"hooks": [...], "caption": "..."}}
+{{"hooks": [...], "caption": "...", "has_burned_text": true, "hook_y": 0.15}}
 - "hooks": exactly {n} DIFFERENT on-screen hook texts in Uzbek (Latin script), one per video copy.
   Each 3-6 words + 1-2 fitting emoji at the end. Each must use a different angle
   (curiosity, money/result, mistake/warning, bold claim, question...). No quotes, no hashtags.
-- "caption": {caption_rule}"""
+- "caption": {caption_rule}
+- "has_burned_text": does the video already have burned-in subtitles / on-screen text?
+- "hook_y": vertical CENTRE (0 = top, 1 = bottom) where a 2-line hook box (about 12% of the frame height) can sit
+  WITHOUT covering any burned-in subtitles/text at any moment and without covering the speaker's face.
+  Keep it between 0.12 and 0.72 (the bottom of the frame is covered by Instagram's interface)."""
 
 
 async def ai_texts(src: Path, work: Path, n_hooks: int, want_caption: bool) -> dict:
@@ -588,4 +592,11 @@ async def ai_texts(src: Path, work: Path, n_hooks: int, want_caption: bool) -> d
         raise ClipError("Gemini hook qaytarmadi")
     while n_hooks and len(hooks) < n_hooks:
         hooks.append(hooks[len(hooks) % len(hooks)])
-    return {"hooks": hooks[:n_hooks], "caption": (r.get("caption") or "").strip()[:2200]}
+    try:
+        y = float(r.get("hook_y"))
+    except (TypeError, ValueError):
+        y = None
+    if y is None:
+        y = 0.15 if r.get("has_burned_text", True) else 0.60
+    y = min(max(y, 0.12), 0.72)
+    return {"hooks": hooks[:n_hooks], "caption": (r.get("caption") or "").strip()[:2200], "hook_y": y}
