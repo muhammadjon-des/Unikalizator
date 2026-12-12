@@ -757,6 +757,18 @@ async def queue_worker(bot: Bot):
                 continue
             async with job_lock:
                 line, limit_hit = await post_one(path, item.get("caption", ""))
+            low = line.lower()
+            transient = line.startswith("❌") and any(
+                k in low for k in ("unexpected error", "retry", "try again", "temporar", "timed out", "timeout", "повтор"))
+            if transient and item.get("tries", 0) < 3:
+                item["tries"] = item.get("tries", 0) + 1
+                item["due"] = time.time() + 30 * 60   # Instagram vaqtincha xatosi — 30 daqiqadan keyin qayta
+                meta.write_text(json.dumps(item))
+                await bot.send_message(
+                    item["chat_id"],
+                    f"⚠️ Instagram vaqtincha xato berdi — 30 daqiqadan keyin qayta urinaman "
+                    f"({item['tries']}/3).\n{line[:200]}")
+                continue
             if limit_hit:
                 item["due"] = time.time() + 24 * 3600   # ertaga qayta urinamiz
                 meta.write_text(json.dumps(item))
