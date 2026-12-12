@@ -181,6 +181,8 @@ async def got_music(m: Message):
     a = m.audio or m.document
     if a.file_size and a.file_size > 30 * MB:
         return await m.answer("Trek 30 MB dan katta bo'lmasin.")
+    if m.audio and m.audio.duration and m.audio.duration < 25:
+        return  # ovoz effekti (juda qisqa) — fon muzikasiga yaramaydi, jim o'tkazamiz
     folder = music.upload_folder() or music.INBOX
     d = music.MUSIC_DIR / folder
     d.mkdir(parents=True, exist_ok=True)
@@ -199,6 +201,8 @@ async def got_music(m: Message):
 async def save_video_as_music(m: Message, folder: str):
     """Yuklash rejimida kelgan mp4 -> audio ajratib, papkaga."""
     media = m.video or m.document
+    if m.video and m.video.duration and (m.video.duration < 25 or m.video.duration > 15 * 60):
+        return  # juda qisqa yoki juda uzun (gameplay va h.k.) — o'tkazamiz
     d = music.MUSIC_DIR / folder
     d.mkdir(parents=True, exist_ok=True)
     work = WORK / uuid.uuid4().hex
