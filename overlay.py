@@ -54,7 +54,7 @@ def _measure(line, tf, ef, size):
 
 def render_png(text: str, width: int, out: Path) -> Path:
     """Matnni video eniga mos shaffof PNG qilib chizadi."""
-    size = max(int(width * 0.065), 28)
+    size = max(int(width * 0.055), 24)   # 15% kichikroq
     tf, ef = _text_font(size), _emoji_font()
     lines = textwrap.wrap(re.sub(r"\s+", " ", text).strip(), width=20)[:3] or [""]
     pad_x, pad_y = int(size * 0.55), int(size * 0.32)
@@ -90,6 +90,7 @@ def render_png(text: str, width: int, out: Path) -> Path:
     return out
 
 
+SHOW_SEC = 6                         # yozuv faqat boshidagi 6 soniyada
 SAFE_TOP, SAFE_BOTTOM = 0.11, 0.80   # Instagram yuqori yozuvi va pastki interfeysi
 DEFAULT_HEAD = (0.14, 0.42)          # yuz aniqlanmasa — oddiy "gapiruvchi bosh" kadri
 
@@ -129,8 +130,9 @@ async def apply(video: Path, text: str, work: Path, run, probe, avoid=None, y: f
     top = place(box_h, avoid)
     out = work / f"{video.stem}_hook.mp4"
     await run(
-        "ffmpeg", "-y", "-v", "error", "-i", str(video), "-i", str(png),
-        "-filter_complex", f"[0:v][1:v]overlay=(W-w)/2:H*{top:.4f}:format=auto,format=yuv420p",
+        "ffmpeg", "-y", "-v", "error", "-i", str(video), "-loop", "1", "-framerate", "30", "-t", str(SHOW_SEC), "-i", str(png),
+        "-filter_complex", f"[1:v]format=rgba,fade=t=out:st={SHOW_SEC - 0.4}:d=0.4:alpha=1[o];"
+                           f"[0:v][o]overlay=(W-w)/2:H*{top:.4f}:format=auto:enable='lt(t,{SHOW_SEC})',format=yuv420p",
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
         "-c:a", "copy", "-movflags", "+faststart", str(out),
     )
