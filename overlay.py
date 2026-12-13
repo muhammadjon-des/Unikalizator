@@ -90,14 +90,47 @@ def render_png(text: str, width: int, out: Path) -> Path:
     return out
 
 
-async def apply(video: Path, text: str, work: Path, run, probe, y: float = 0.60) -> Path:
-    """Videoga yozuvni qo'yadi. y — yozuv markazining balandligi (0 tepa, 1 past)."""
+SAFE_TOP, SAFE_BOTTOM = 0.11, 0.80   # Instagram yuqori yozuvi va pastki interfeysi
+DEFAULT_HEAD = (0.14, 0.42)          # yuz aniqlanmasa — oddiy "gapiruvchi bosh" kadri
+
+
+def place(box_h: float, avoid: list[tuple[float, float]] | None) -> float:
+    """Yozuv blokining yuqori chetini (0..1) tanlaydi: boshni va subtitrlarni yopmasin.
+    Avval bosh tepasidan joy qidiriladi, sig'masa — iyakdan pastga."""
+    bands = [(max(a - 0.02, 0), min(b + 0.015, 1)) for a, b in (avoid or [DEFAULT_HEAD])]
+    step = 0.005
+    cands = []
+    y = SAFE_TOP
+    while y + box_h <= SAFE_BOTTOM + 1e-9:
+        cands.append(y)
+        y += step
+    if not cands:
+        return SAFE_TOP
+    def overlap(t):
+        return sum(max(0.0, min(t + box_h, b) - max(t, a)) for a, b in bands)
+    free = [t for t in cands if overlap(t) == 0]
+    if free:
+        head = min(bands, key=lambda ab: ab[0])
+        above = [t for t in free if t + box_h <= head[0]]
+        if above:
+            return above[-1]            # boshga yaqin, lekin ustiga chiqmaydi
+        below = [t for t in free if t >= head[1]]
+        return below[0] if below else free[0]
+    return min(cands, key=overlap)      # joy yo'q — eng kam yopadigan joy
+
+
+async def apply(video: Path, text: str, work: Path, run, probe, avoid=None, y: float | None = None) -> Path:
+    """Videoga yozuvni qo'yadi: bosh va subtitrlarni yopmaydigan joyga."""
     info = await probe(video)
     png = render_png(text, info["width"], work / f"ov_{uuid.uuid4().hex[:6]}.png")
+    from PIL import Image
+    with Image.open(png) as im:
+        box_h = im.height / max(info["height"], 1)
+    top = place(box_h, avoid)
     out = work / f"{video.stem}_hook.mp4"
     await run(
         "ffmpeg", "-y", "-v", "error", "-i", str(video), "-i", str(png),
-        "-filter_complex", f"[0:v][1:v]overlay=(W-w)/2:max(H*{y:.3f}-h/2\\,0):format=auto,format=yuv420p",
+        "-filter_complex", f"[0:v][1:v]overlay=(W-w)/2:H*{top:.4f}:format=auto,format=yuv420p",
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
         "-c:a", "copy", "-movflags", "+faststart", str(out),
     )

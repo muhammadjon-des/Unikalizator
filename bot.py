@@ -584,14 +584,14 @@ async def process(status: Message, bot: Bot, data: dict):
                 await bot.download(data["file_id"], destination=src)
 
             hooks = []
-            hook_y = 0.15
+            avoid = None
             want_cap = data.get("caption") == AI_CAPTION
             if want_cap or data.get("overlay"):
                 await say("🤖 AI videoni ko'ryapti (yozuv/caption)...")
                 try:
                     t = await clipper.ai_texts(src, job_dir, data["count"] if data.get("overlay") else 0, want_cap)
                     hooks = t["hooks"]
-                    hook_y = t.get("hook_y", 0.15)
+                    avoid = t.get("avoid") or None
                     if want_cap:
                         data["caption"] = t["caption"]
                     msg = []
@@ -627,7 +627,7 @@ async def process(status: Message, bot: Bot, data: dict):
             if hooks:
                 for i, v in enumerate(variants):
                     await say(f"🔥 {i + 1}/{len(variants)} nusxaga yozuv qo'yilmoqda...")
-                    variants[i] = await overlay.apply(v, hooks[i], job_dir, clipper._run, probe, y=hook_y)
+                    variants[i] = await overlay.apply(v, hooks[i], job_dir, clipper._run, probe, avoid=avoid)
 
             dest = data.get("dest", "tg")
             if dest in ("tg", "both"):
