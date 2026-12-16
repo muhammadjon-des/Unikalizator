@@ -407,11 +407,12 @@ async def ask_mode(msg: Message, state: FSMContext):
     await state.set_state(Flow.mode)
     await msg.edit_text(
         "Rejimni tanlang:\n\n"
-        "🔒 <b>Lossless</b> — kadrlar 100% o'zgarmaydi, faqat metadata va fayl xeshi yangi.\n\n"
-        "✨ <b>Light</b> — ko'zga sezilmaydigan o'zgarishlar (crop 1-2%, rang, tezlik ±1.5%), "
-        "deyarli yo'qotishsiz kodlash. Platformalar nusxani tanib qolishi ancha qiyin.",
+        "✨ <b>Unikal (tavsiya)</b> — har bir dublikatga alohida ko'zga sezilmaydigan "
+        "rang toni/harorati, ovoz detsibeli (dB) + mikro-EQ/pitch, 1–2% crop, tezlik ±1.5% va yangi metadata. "
+        "Instagram har birini boshqa video deb qabul qiladi.\n\n"
+        "🔒 <b>Lossless</b> — kadrlar 100% o'zgarmaydi, faqat metadata va fayl xeshi yangi.",
         parse_mode="HTML",
-        reply_markup=kb([[("🔒 Lossless", "m:lossless"), ("✨ Light", "m:light")]]),
+        reply_markup=kb([[("✨ Unikal (tavsiya)", "m:light"), ("🔒 Lossless", "m:lossless")]]),
     )
 
 
