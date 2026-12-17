@@ -590,18 +590,25 @@ async def process(status: Message, bot: Bot, data: dict):
             if want_cap or data.get("overlay"):
                 await say("🤖 AI videoni ko'ryapti (yozuv/caption)...")
                 try:
-                    t = await clipper.ai_texts(src, job_dir, data["count"] if data.get("overlay") else 0, want_cap)
+                    t = await clipper.ai_texts(src, job_dir, data["count"] if data.get("overlay") else 0, want_cap,
+                                               n_captions=data["count"])
                     hooks = t["hooks"]
                     avoid = t.get("avoid") or None
                     if want_cap:
                         data["caption"] = t["caption"]
+                        data["captions"] = t.get("captions") or [t["caption"]]
                     msg = []
                     if hooks:
                         msg.append("🔥 Yozuvlar:\n" + "\n".join(f"{i}. {h}" for i, h in enumerate(hooks, 1)))
-                    if want_cap:
-                        msg.append(f"🤖 Caption:\n\n{data['caption']}")
                     if msg:
                         await status.answer("\n\n".join(msg))
+                    if want_cap:
+                        caps = data["captions"]
+                        if len(caps) == 1:
+                            await status.answer(f"🤖 Caption:\n\n{caps[0]}"[:4000])
+                        else:
+                            for k, cp in enumerate(caps, 1):
+                                await status.answer(f"🤖 Caption #{k}:\n\n{cp}"[:4000])
                 except Exception as e:
                     logging.warning("AI matn xatosi: %s", e)
                     if want_cap:
@@ -640,16 +647,17 @@ async def process(status: Message, bot: Bot, data: dict):
                     # Fayl sifatida — Telegram hech narsani siqmaydi
                     await status.answer_document(
                         FSInputFile(v, filename=f"video_{i}.mp4"),
-                        caption=(f"#{i}\n\n{data['caption']}" if data.get("caption") else f"#{i}")[:1024],
+                        caption=(f"#{i}\n\n{cap_for(data, i - 1)}" if cap_for(data, i - 1) else f"#{i}")[:1024],
                     )
 
             lines = []
             interval = int(data.get("interval_h") or 0)
             if dest in ("ig", "both") and ig and interval and len(variants) > 1:
                 # 1-nusxa hozir, qolganlari navbatga
-                line, _ = await post_one(variants[0], data.get("caption", ""))
+                line, _ = await post_one(variants[0], cap_for(data, 0))
                 lines.append(f"1: {line}")
-                plan = schedule_rest(variants[1:], data.get("caption", ""), status.chat.id, interval)
+                plan = schedule_rest(variants[1:], [cap_for(data, k) for k in range(1, len(variants))],
+                                     status.chat.id, interval)
                 lines += [f"{i}: ⏳ {t}" for i, t in enumerate(plan, 2)]
                 ok = 1 if line.startswith("✅") else 0
                 await say(f"✅ Tayyor: {len(variants)} ta nusxa.\nTrial Reels: {ok} ta joylandi, "
@@ -665,7 +673,7 @@ async def process(status: Message, bot: Bot, data: dict):
                     PUBLIC_FILES[name] = v
                     try:
                         media_id = await ig.post_trial_reel(
-                            v, data.get("caption", ""), config.TRIAL_STRATEGY, f"{PUBLIC_BASE}/f/{name}"
+                            v, cap_for(data, i - 1), config.TRIAL_STRATEGY, f"{PUBLIC_BASE}/f/{name}"
                         )
                         lines.append(f"✅ {i}: {await ig.permalink(media_id) or media_id}")
                     except InstagramError as e:
@@ -712,7 +720,16 @@ async def post_one(path: Path, caption: str) -> tuple[str, bool]:
         PUBLIC_FILES.pop(name, None)
 
 
-def schedule_rest(files: list[Path], caption: str, chat_id: int, interval_h: int) -> list[str]:
+def cap_for(data: dict, idx: int) -> str:
+    """idx-nusxa uchun caption: AI har nusxaga alohida yozgan bo'lsa — o'shanisi, aks holda umumiy."""
+    caps = data.get("captions") or []
+    if caps:
+        return caps[idx % len(caps)]
+    c = data.get("caption", "")
+    return "" if c == AI_CAPTION else c
+
+
+def schedule_rest(files: list[Path], captions: list[str] | str, chat_id: int, interval_h: int) -> list[str]:
     """Fayllarni doimiy diskka ko'chirib, joylash vaqtini yozib qo'yadi."""
     import time
     from datetime import datetime
@@ -728,7 +745,8 @@ def schedule_rest(files: list[Path], caption: str, chat_id: int, interval_h: int
         shutil.move(str(f), dst)
         due = now + k * interval_h * 3600
         (QUEUE / f"{item_id}.json").write_text(json.dumps(
-            {"file": str(dst), "caption": caption, "chat_id": chat_id, "due": due}
+            {"file": str(dst), "caption": captions[k - 1] if isinstance(captions, list) else captions,
+             "chat_id": chat_id, "due": due}
         ))
         plan.append(datetime.fromtimestamp(due, TZ).strftime("%d.%m %H:%M"))
     if store != QUEUE:

@@ -565,11 +565,11 @@ async def ai_caption(src: Path, work: Path) -> str:
 TEXTS_PROMPT = """You are a viral Instagram Reels copywriter for an Uzbek audience.
 Watch and LISTEN to this video. Base everything strictly on what is actually said and shown (no invented facts or numbers).
 Return ONLY JSON:
-{{"hooks": [...], "caption": "...", "head_box": [ymin, xmin, ymax, xmax], "text_bands": [[ymin, ymax]]}}
+{{"hooks": [...], "captions": [...], "head_box": [ymin, xmin, ymax, xmax], "text_bands": [[ymin, ymax]]}}
 - "hooks": exactly {n} DIFFERENT on-screen hook texts in Uzbek (Latin script), one per video copy.
   Each 3-6 words + 1-2 fitting emoji at the end. Each must use a different angle
   (curiosity, money/result, mistake/warning, bold claim, question...). No quotes, no hashtags.
-- "caption": {caption_rule}
+- "captions": {caption_rule}
 - "head_box": bounding box of the main speaker's HEAD (from the top of the hair to the chin), covering
   the whole range where the head moves during the video. Coordinates normalized 0-1000, [ymin, xmin, ymax, xmax].
   null if no person is visible.
@@ -577,14 +577,18 @@ Return ONLY JSON:
   at any moment. [] if none."""
 
 
-async def ai_texts(src: Path, work: Path, n_hooks: int, want_caption: bool) -> dict:
+async def ai_texts(src: Path, work: Path, n_hooks: int, want_caption: bool, n_captions: int = 1) -> dict:
     """Bitta so'rovda: n ta turli hook (+ ixtiyoriy caption)."""
     import base64
     proxy = await _proxy(src, work)
     if proxy.stat().st_size > 18 * 1024 * 1024:
         raise ClipError("video juda uzun — AI uchun 3 daqiqagacha bo'lsin")
-    rule = ("Instagram caption: hook line, 2-3 short value lines, a CTA line, blank line, 5-8 hashtags; "
-            "max 600 chars, max 2 emoji." if want_caption else 'empty string ""')
+    n_captions = max(n_captions, 1)
+    rule = (f"exactly {n_captions} DIFFERENT Instagram captions in Uzbek (Latin script), one per video copy. "
+            "Each: hook line, 2-3 short value lines, a CTA line, blank line, 5-8 hashtags; max 600 chars, "
+            "max 2 emoji. Every caption must open with a different hook, use a different angle and wording, "
+            "a different CTA and a partly different hashtag set — not paraphrases of each other."
+            if want_caption else "empty list []")
     body = {
         "contents": [{"parts": [
             {"inline_data": {"mime_type": "video/mp4", "data": base64.b64encode(proxy.read_bytes()).decode()}},
@@ -614,4 +618,13 @@ async def ai_texts(src: Path, work: Path, n_hooks: int, want_caption: bool) -> d
     for tb in r.get("text_bands") or []:
         if isinstance(tb, list) and len(tb) == 2:
             _band(*tb)
-    return {"hooks": hooks[:n_hooks], "caption": (r.get("caption") or "").strip()[:2200], "avoid": avoid}
+    caps = r.get("captions")
+    if isinstance(caps, str):
+        caps = [caps]
+    caps = [str(c).strip()[:2200] for c in (caps or []) if str(c).strip()]
+    if not caps and r.get("caption"):
+        caps = [str(r["caption"]).strip()[:2200]]
+    while want_caption and caps and len(caps) < n_captions:
+        caps.append(caps[len(caps) % len(caps)])
+    return {"hooks": hooks[:n_hooks], "captions": caps[:n_captions], "caption": caps[0] if caps else "",
+            "avoid": avoid}
