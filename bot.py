@@ -362,12 +362,54 @@ async def got_video(m: Message, state: FSMContext):
             f"⚠️ Video {media.file_size // MB} MB. Bot {DOWNLOAD_LIMIT // MB} MB gacha qabul qiladi.\n"
             "Kattaroq videolar uchun local Bot API server kerak (README'da yozilgan)."
         )
-    await state.set_data({"file_id": media.file_id, "orig_caption": m.caption or ""})
-    await state.set_state(Flow.count)
-    await m.reply("Nechta nusxa?", reply_markup=kb([
+    item = {"file_id": media.file_id, "orig_caption": m.caption or ""}
+    lock = INTAKE_LOCKS.setdefault(m.chat.id, asyncio.Lock())
+    async with lock:
+        # Ketma-ket tashlangan videolar bitta paketga yig'iladi — tanlovlar bir marta, hammasiga
+        if await state.get_state() == Flow.count.state and (await state.get_data()).get("files"):
+            data = await state.get_data()
+            files = data["files"] + [item]
+            await state.update_data(files=files)
+            return schedule_menu_update(m.chat.id, len(files))
+        await state.set_data({**item, "files": [item]})
+        await state.set_state(Flow.count)
+        MENUS[m.chat.id] = await m.reply(count_text(1), reply_markup=count_kb())
+
+
+INTAKE_LOCKS: dict[int, asyncio.Lock] = {}
+MENUS: dict[int, Message] = {}
+MENU_TASKS: dict[int, asyncio.Task] = {}
+
+
+def count_text(n: int) -> str:
+    if n == 1:
+        return "Nechta nusxa?"
+    return (f"📦 {n} ta video qabul qilindi. Tanlovlar hammasiga bir xil qo'llanadi, "
+            f"videolar navbatma-navbat ishlanadi.\n\nNechta nusxa?")
+
+
+def count_kb():
+    return kb([
         [("3", "c:3"), ("4", "c:4"), ("5", "c:5")],
         [("🎬 Nusxasiz — faqat muzika, yozuv, caption", "c:1")],
-    ]))
+    ])
+
+
+def schedule_menu_update(chat_id: int, n: int):
+    """Ko'p video kelganda menyu matnini har biriga emas, oxirgisidan 1.5 s keyin bir marta yangilaydi."""
+    old = MENU_TASKS.get(chat_id)
+    if old and not old.done():
+        old.cancel()
+
+    async def upd():
+        await asyncio.sleep(1.5)
+        msg = MENUS.get(chat_id)
+        if msg:
+            try:
+                await msg.edit_text(count_text(n), reply_markup=count_kb())
+            except Exception:
+                pass
+    MENU_TASKS[chat_id] = asyncio.create_task(upd())
 
 
 @router.callback_query(Flow.count, F.data.startswith("c:"))
@@ -474,7 +516,7 @@ async def caption_btn(c: CallbackQuery, state: FSMContext):
         return await c.message.edit_text("✍️ Tavsif (caption) matnini yozib yuboring:")
     if c.data == "cap:ai" and not config.GEMINI_API_KEY:
         return await c.message.edit_text("GEMINI_API_KEY sozlanmagan — caption'ni qo'lda yozib yuboring:")
-    caption = {"cap:orig": data.get("orig_caption", ""), "cap:ai": AI_CAPTION}.get(c.data, "")
+    caption = {"cap:orig": ORIG_CAPTION, "cap:ai": AI_CAPTION}.get(c.data, "")
     await ask_overlay(c.message, state, dest=data["dest"], caption=caption)
 
 
@@ -553,12 +595,38 @@ async def set_music_folder(c: CallbackQuery, state: FSMContext):
 async def start_job(msg: Message, bot: Bot, state: FSMContext, dest: str, caption: str = ""):
     data = await state.get_data()
     await state.clear()
+    MENUS.pop(msg.chat.id, None)
+    t = MENU_TASKS.pop(msg.chat.id, None)
+    if t and not t.done():
+        t.cancel()
     data.update(dest=dest, caption=caption)
+    files = data.get("files") or [{"file_id": data["file_id"], "orig_caption": data.get("orig_caption", "")}]
     try:
-        await msg.edit_text("⏳ Boshladim...")
+        await msg.edit_text("⏳ Boshladim..." if len(files) == 1 else f"⏳ {len(files)} ta video navbatga qo'yildi.")
     except Exception:
         pass
-    asyncio.create_task(process(msg, bot, data))
+    asyncio.create_task(run_batch(msg, bot, data, files))
+
+
+async def run_batch(msg: Message, bot: Bot, data: dict, files: list[dict]):
+    """Videolarni bitta-bitta, bir xil sozlama bilan ishlaydi."""
+    n = len(files)
+    slot = 0
+    for k, f in enumerate(files, 1):
+        d = dict(data, file_id=f["file_id"], orig_caption=f.get("orig_caption", ""))
+        d.pop("captions", None)
+        if d.get("caption") == ORIG_CAPTION:
+            d["caption"] = d["orig_caption"]
+        if n > 1:
+            d["batch"] = True
+            d["slot"] = slot
+            status = await msg.answer(f"🎬 Video {k}/{n}: navbatda...")
+        else:
+            status = msg
+        await process(status, bot, d)
+        slot += 1 if d.get("mode") == "orig" else int(d.get("count") or 1)
+    if n > 1:
+        await msg.answer(f"🏁 Paket tugadi: {n} ta video ishlandi.")
 
 
 async def process(status: Message, bot: Bot, data: dict):
@@ -645,13 +713,25 @@ async def process(status: Message, bot: Bot, data: dict):
                         await status.answer(f"❌ {i}-nusxa {v.stat().st_size // MB} MB — Telegram limitidan katta.")
                         continue
                     # Fayl sifatida — Telegram hech narsani siqmaydi
-                    await status.answer_document(
-                        FSInputFile(v, filename=f"video_{i}.mp4"),
-                        caption=(f"#{i}\n\n{cap_for(data, i - 1)}" if cap_for(data, i - 1) else f"#{i}")[:1024],
-                    )
+                    for attempt in range(5):   # ko'p video ketma-ket — Telegram flood limitida kutib qayta
+                        try:
+                            await status.answer_document(
+                                FSInputFile(v, filename=f"video_{i}.mp4"),
+                                caption=(f"#{i}\n\n{cap_for(data, i - 1)}" if cap_for(data, i - 1) else f"#{i}")[:1024],
+                            )
+                            break
+                        except TelegramRetryAfter as e:
+                            await asyncio.sleep(e.retry_after + 1)
 
             lines = []
             interval = int(data.get("interval_h") or 0)
+            if dest in ("ig", "both") and ig and data.get("batch"):
+                # Paketda hammasi navbat orqali: limit tugasa ham hech biri yo'qolmaydi
+                plan = schedule_rest(variants, [cap_for(data, k) for k in range(len(variants))],
+                                     status.chat.id, interval, first_slot=int(data.get("slot") or 0))
+                await say(f"✅ Tayyor: {len(variants)} ta nusxa navbatga qo'yildi:\n"
+                          + "\n".join(f"{i}: ⏳ {t}" for i, t in enumerate(plan, 1)))
+                return
             if dest in ("ig", "both") and ig and interval and len(variants) > 1:
                 # 1-nusxa hozir, qolganlari navbatga
                 line, _ = await post_one(variants[0], cap_for(data, 0))
@@ -700,6 +780,7 @@ async def process(status: Message, bot: Bot, data: dict):
 
 
 AI_CAPTION = "__AI__"
+ORIG_CAPTION = "__ORIG__"
 QUEUE = Path(config.QUEUE_DIR)
 TZ = __import__("datetime").timezone(__import__("datetime").timedelta(hours=5))  # Toshkent
 
@@ -729,7 +810,8 @@ def cap_for(data: dict, idx: int) -> str:
     return "" if c == AI_CAPTION else c
 
 
-def schedule_rest(files: list[Path], captions: list[str] | str, chat_id: int, interval_h: int) -> list[str]:
+def schedule_rest(files: list[Path], captions: list[str] | str, chat_id: int, interval_h: int,
+                  first_slot: int = 1) -> list[str]:
     """Fayllarni doimiy diskka ko'chirib, joylash vaqtini yozib qo'yadi."""
     import time
     from datetime import datetime
@@ -743,7 +825,7 @@ def schedule_rest(files: list[Path], captions: list[str] | str, chat_id: int, in
         item_id = uuid.uuid4().hex[:10]
         dst = store / f"{item_id}.mp4"
         shutil.move(str(f), dst)
-        due = now + k * interval_h * 3600
+        due = now + (first_slot + k - 1) * interval_h * 3600
         (QUEUE / f"{item_id}.json").write_text(json.dumps(
             {"file": str(dst), "caption": captions[k - 1] if isinstance(captions, list) else captions,
              "chat_id": chat_id, "due": due}
