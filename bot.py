@@ -611,6 +611,9 @@ async def start_job(msg: Message, bot: Bot, state: FSMContext, dest: str, captio
 async def run_batch(msg: Message, bot: Bot, data: dict, files: list[dict]):
     """Videolarni bitta-bitta, bir xil sozlama bilan ishlaydi."""
     n = len(files)
+    interval = int(data.get("interval_h") or 0)
+    if n > 1 and ig and data.get("dest") in ("ig", "both") and interval:
+        return await plan_batch(msg, data, files, interval)
     slot = 0
     for k, f in enumerate(files, 1):
         d = dict(data, file_id=f["file_id"], orig_caption=f.get("orig_caption", ""))
@@ -779,6 +782,58 @@ async def process(status: Message, bot: Bot, data: dict):
         shutil.rmtree(job_dir, ignore_errors=True)
 
 
+BATCH = Path(config.DATA_DIR) / "batch"   # keyinroq ishlanadigan paket videolari
+
+
+async def plan_batch(msg: Message, data: dict, files: list[dict], interval: int):
+    """Interval bilan joylanadigan paket: har video o'z navbati kelganda ishlanadi.
+    Shunda Gemini so'rovlari soatlarga taqsimlanadi, diskda bir vaqtda faqat bitta video nusxalari turadi."""
+    import time
+    from datetime import datetime
+    BATCH.mkdir(parents=True, exist_ok=True)
+    per = 1 if data.get("mode") == "orig" else int(data.get("count") or 1)
+    step = per * interval * 3600
+    now = time.time()
+    n = len(files)
+    base = {k: v for k, v in data.items() if k not in ("files", "file_id", "orig_caption", "captions")}
+    for k, f in enumerate(files):
+        job = dict(base, file_id=f["file_id"], orig_caption=f.get("orig_caption", ""),
+                   chat_id=msg.chat.id, idx=k + 1, total=n, due=now + k * step)
+        (BATCH / f"{int(job['due'])}_{uuid.uuid4().hex[:6]}.json").write_text(json.dumps(job))
+    end = datetime.fromtimestamp(now + (n - 1) * step + (per - 1) * interval * 3600, TZ)
+    await msg.answer(
+        f"📅 {n} ta video rejalashtirildi: har {interval} soatda bitta nusxa joylanadi "
+        f"({per} nusxa × {n} video = {per * n} ta reel).\n"
+        f"Har bir video o'z navbatidan oldin ishlanadi — AI va disk bir vaqtda faqat bitta video bilan band.\n"
+        f"Oxirgisi taxminan: {end.strftime('%d.%m %H:%M')}\n\n/navbat — holat, /navbat_tozala — bekor qilish")
+
+
+async def batch_worker(bot: Bot):
+    """Vaqti kelgan paket videosini ishlaydi (nusxalar navbatga tushadi)."""
+    import time
+    while True:
+        await asyncio.sleep(30)
+        if not BATCH.exists():
+            continue
+        for p in sorted(BATCH.glob("*.json")):
+            try:
+                job = json.loads(p.read_text())
+            except Exception:
+                p.unlink(missing_ok=True)
+                continue
+            if job["due"] > time.time():
+                break   # fayllar vaqt bo'yicha tartiblangan
+            p.unlink(missing_ok=True)
+            d = dict(job, batch=True, slot=0)
+            if d.get("caption") == ORIG_CAPTION:
+                d["caption"] = d.get("orig_caption", "")
+            try:
+                status = await bot.send_message(job["chat_id"], f"🎬 Video {job['idx']}/{job['total']}: ishlanmoqda...")
+                await process(status, bot, d)
+            except Exception:
+                logging.exception("batch job failed")
+
+
 AI_CAPTION = "__AI__"
 ORIG_CAPTION = "__ORIG__"
 QUEUE = Path(config.QUEUE_DIR)
@@ -893,11 +948,22 @@ async def show_queue(m: Message):
             items.append(json.loads(meta.read_text()))
         except Exception:
             pass
+    pend = []
+    for p in sorted(BATCH.glob("*.json")) if BATCH.exists() else []:
+        try:
+            pend.append(json.loads(p.read_text()))
+        except Exception:
+            pass
+    extra = ""
+    if pend:
+        extra = (f"\n\n📦 Paketda hali ishlanmagan {len(pend)} ta video, keyingisi: "
+                 f"{datetime.fromtimestamp(pend[0]['due'], TZ).strftime('%d.%m %H:%M')}")
     if not items:
-        return await m.answer("Navbat bo'sh.")
+        return await m.answer(("Navbat bo'sh." + extra).strip())
     items.sort(key=lambda x: x["due"])
     lines = [f"• {datetime.fromtimestamp(i['due'], TZ).strftime('%d.%m %H:%M')}" for i in items]
-    await m.answer("⏳ Navbatdagi Trial Reels:\n" + "\n".join(lines) + "\n\n/navbat_tozala — hammasini bekor qilish")
+    await m.answer("⏳ Navbatdagi Trial Reels:\n" + "\n".join(lines) + extra
+                   + "\n\n/navbat_tozala — hammasini bekor qilish")
 
 
 @router.message(Command("navbat_tozala"))
@@ -912,7 +978,11 @@ async def clear_queue(m: Message):
             pass
         meta.unlink(missing_ok=True)
         n += 1
-    await m.answer(f"🗑 Navbatdan {n} ta nusxa o'chirildi.")
+    b = 0
+    for p in BATCH.glob("*.json") if BATCH.exists() else []:
+        p.unlink(missing_ok=True)
+        b += 1
+    await m.answer(f"🗑 Navbatdan {n} ta nusxa o'chirildi." + (f" Paketdan {b} ta video bekor qilindi." if b else ""))
 
 
 async def main():
@@ -924,6 +994,7 @@ async def main():
     dp.include_router(router)
     await start_file_server()
     asyncio.create_task(queue_worker(bot))
+    asyncio.create_task(batch_worker(bot))
     # Flood control bo'lsa — qulamasdan, har safar uzoqroq kutib qayta urinadi
     backoff = 0
     while True:
