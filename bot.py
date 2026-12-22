@@ -24,6 +24,7 @@ import music
 from uniquifier import make_variants, probe
 
 logging.basicConfig(level=logging.INFO)
+logging.getLogger("httpx").setLevel(logging.WARNING)   # URL'dagi access_token loglarga tushmasin
 router = Router()
 WORK = Path(config.WORK_DIR)
 # Instagram videoni ochiq URL'dan yuklab olishi uchun vaqtinchalik fayllar
@@ -928,7 +929,9 @@ async def queue_worker(bot: Bot):
             if limit_hit:
                 item["due"] = time.time() + 24 * 3600   # ertaga qayta urinamiz
                 meta.write_text(json.dumps(item))
-                await bot.send_message(item["chat_id"], "⛔ Trial limiti tugagan — bu nusxa 24 soatdan keyin qayta joylanadi.")
+                await bot.send_message(item["chat_id"],
+                                       f"⛔ Instagram trial joylamadi — 24 soatdan keyin qayta urinaman.\n"
+                                       f"Instagram javobi: {line[:300]}\n/ig_limit — holatni tekshirish")
                 continue
             meta.unlink(missing_ok=True)
             path.unlink(missing_ok=True)
@@ -964,6 +967,21 @@ async def show_queue(m: Message):
     lines = [f"• {datetime.fromtimestamp(i['due'], TZ).strftime('%d.%m %H:%M')}" for i in items]
     await m.answer("⏳ Navbatdagi Trial Reels:\n" + "\n".join(lines) + extra
                    + "\n\n/navbat_tozala — hammasini bekor qilish")
+
+
+@router.message(Command("ig_limit"))
+async def ig_limit(m: Message):
+    if not allowed(m.from_user):
+        return
+    if not ig:
+        return await m.answer("Instagram ulanmagan.")
+    try:
+        d = await ig.publishing_limit()
+    except InstagramError as e:
+        return await m.answer(f"❌ {e}")
+    cfg = d.get("config") or {}
+    await m.answer(f"📊 Oxirgi 24 soatda API orqali joylangan: {d.get('quota_usage', '?')} / "
+                   f"{cfg.get('quota_total', '?')}")
 
 
 @router.message(Command("navbat_tozala"))

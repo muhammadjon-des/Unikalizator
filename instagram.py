@@ -1,3 +1,4 @@
+import logging
 """
 Instagram Content Publishing API — Reels'ni Trial Reel sifatida joylash.
 Token turi avtomatik aniqlanadi:
@@ -25,6 +26,8 @@ def _check(r: httpx.Response) -> dict:
         raise InstagramError(f"HTTP {r.status_code}: {r.text[:300]}")
     if r.status_code >= 400 or "error" in data:
         err = data.get("error", data)
+        logging.warning("Instagram xatosi: code=%s subcode=%s msg=%s | user_msg=%s",
+                        err.get("code"), err.get("error_subcode"), err.get("message"), err.get("error_user_msg"))
         raise InstagramError(err.get("error_user_msg") or err.get("message") or str(err))
     return data
 
@@ -115,6 +118,14 @@ class InstagramClient:
             data={"creation_id": container_id, "access_token": self.token},
         )
         return _check(r)["id"]
+
+    async def publishing_limit(self) -> dict:
+        r = await self.http.get(
+            f"{self.graph}/{self.user_id}/content_publishing_limit",
+            params={"fields": "quota_usage,config", "access_token": self.token},
+        )
+        d = _check(r).get("data") or [{}]
+        return d[0]
 
     async def permalink(self, media_id: str) -> str | None:
         r = await self.http.get(
