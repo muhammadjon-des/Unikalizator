@@ -10,6 +10,8 @@ Fayllar Instagram yuklab olishi uchun /s/<to'plam>/<fayl> manzilida vaqtincha oc
 """
 import asyncio
 import hmac
+import os
+import random
 import io
 import json
 import logging
@@ -36,6 +38,9 @@ IMG_MAX = 8 * 1024 * 1024
 VID_MAX = 100 * 1024 * 1024
 COLLECT: dict[int, str] = {}       # chat_id -> to'plam id (Telegram orqali yig'ilayotgan)
 PUBLISHING: set[str] = set()
+# Stories orasidagi tanaffus (soniya): ekspertlardek bitta to'plam, har biri 3-4 daqiqada
+GAP_MIN = int(os.getenv("STORIES_GAP_MIN", "180"))
+GAP_MAX = int(os.getenv("STORIES_GAP_MAX", "240"))
 
 # bot.py main() ichida to'ldiriladi
 ctx = {"bot": None, "ig": None, "allowed": None, "public_base": ""}
@@ -167,7 +172,7 @@ async def send_preview(bot: Bot, chat_id: int, bid: str):
     title = f"«{m['mavzu']}»\n" if m.get("mavzu") else ""
     await bot.send_message(
         chat_id,
-        f"📲 Stories to'plami: {title}{len(files)} ta, shu tartibda joylanadi.\n"
+        f"📲 Stories to'plami: {title}{len(files)} ta, shu tartibda, har biri 3-4 daqiqa oralig'ida joylanadi.\n"
         "Instagram'ga faqat «Joylash» bosilganda chiqadi.",
         reply_markup=kb([[("✅ Joylash", f"st:ok:{bid}"), ("❌ Bekor", f"st:no:{bid}")]]),
     )
@@ -275,7 +280,13 @@ async def publish(status: Message, bid: str):
     try:
         if not base:
             raise InstagramError("PUBLIC_DOMAIN sozlanmagan")
-        for p in items(bid):
+        files = items(bid)
+        for n, p in enumerate(files):
+            if n:   # birinchisi darhol, qolganlari 3-4 daqiqa oralig'ida
+                gap = random.randint(GAP_MIN, GAP_MAX)
+                await status.edit_text("⏳ Stories joylanmoqda...\n" + "\n".join(lines)
+                                       + f"\n🕒 keyingisi ~{gap // 60} daqiqadan keyin")
+                await asyncio.sleep(gap)
             url = f"{base}/s/{bid}/{p.name}"
             try:
                 media_id = await ig.post_story(url, is_video=p.suffix == ".mp4")
