@@ -21,6 +21,7 @@ from instagram import InstagramClient, InstagramError
 import clipper
 import overlay
 import music
+import stories
 from uniquifier import make_variants, probe
 
 logging.basicConfig(level=logging.INFO)
@@ -60,10 +61,12 @@ async def upload_me(request):
 
 async def start_file_server():
     from aiohttp import web
-    app = web.Application()
+    app = web.Application(client_max_size=300 * 1024 * 1024)  # stories to'plami (video bilan)
     app.router.add_get("/f/{name}", serve_file)
     app.router.add_get("/", lambda r: web.Response(text="ok"))
     app.router.add_post("/me-upload", upload_me)
+    app.router.add_get("/s/{bid}/{name}", stories.serve)
+    app.router.add_post("/stories-upload", stories.upload)
     runner = web.AppRunner(app)
     await runner.setup()
     await web.TCPSite(runner, "0.0.0.0", config.PORT).start()
@@ -104,6 +107,7 @@ def allowed(user) -> bool:
 async def start(m: Message):
     if not allowed(m.from_user):
         return await m.answer("⛔ Ruxsat yo'q.")
+    stories.remember_owner(m.chat.id)
     await m.answer(
         "🎬 <b>Unikalizator</b>\n\n"
         "Video yuboring — 3-5 ta unikal nusxasini qaytaraman.\n"
@@ -114,7 +118,7 @@ async def start(m: Message):
     if ig:
         try:
             acc = await ig.account()
-            await m.answer(f"✅ Instagram ulangan: @{acc.get('username')}\n/limit — kunlik joylash limiti")
+            await m.answer(f"✅ Instagram ulangan: @{acc.get('username')}\n/limit — kunlik joylash limiti\n/stories — Instagram stories joylash (ko'rib, tugma bilan)")
         except InstagramError as e:
             await m.answer(f"⚠️ Instagram ulanmadi: {e}")
 
@@ -1009,6 +1013,19 @@ async def main():
         session = AiohttpSession(api=TelegramAPIServer.from_base(config.TELEGRAM_API_SERVER, is_local=True))
     bot = Bot(config.BOT_TOKEN, session=session)
     dp = Dispatcher()
+    stories.ctx.update(bot=bot, ig=ig, allowed=allowed, public_base=PUBLIC_BASE)
+
+    @dp.message.outer_middleware()
+    async def _remember(handler, event, data):
+        # HTTP orqali kelgan stories ko'rigi egasining chat'iga borishi uchun
+        if event.from_user and allowed(event.from_user) and event.chat.type == "private":
+            try:
+                stories.remember_owner(event.chat.id)
+            except Exception:
+                pass
+        return await handler(event, data)
+
+    dp.include_router(stories.router)   # /stories yig'ish rejimi video handlerdan oldin turishi kerak
     dp.include_router(router)
     await start_file_server()
     asyncio.create_task(queue_worker(bot))

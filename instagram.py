@@ -137,6 +137,15 @@ class InstagramClient:
         except InstagramError:
             return None
 
+    async def post_story(self, url: str, is_video: bool = False) -> str:
+        """Stories: rasm (JPEG) yoki video (3-60 s) ochiq URL'dan. Stiker/havola/musiqa API'da yo'q."""
+        data = {"media_type": "STORIES", "access_token": self.token,
+                ("video_url" if is_video else "image_url"): url}
+        r = await self.http.post(f"{self.graph}/{self.user_id}/media", data=data)
+        c = _check(r)
+        await self._wait_ready(c["id"], timeout=600)
+        return await self._publish(c["id"])
+
     async def post_trial_reel(self, path: Path, caption: str, trial_strategy: str,
                               video_url: str) -> str:
         """Trial Reel: Instagram videoni ochiq URL'dan o'zi yuklab oladi."""

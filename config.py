@@ -39,6 +39,8 @@ CLIPS_MAX = int(os.getenv("CLIPS_MAX", "5"))  # bir martada nechta klip; qolganl
 # Doimiy disk (Railway volume) — "men" rasmlari shu yerda saqlanadi
 DATA_DIR = os.getenv("DATA_DIR", "/data")
 UPLOAD_SECRET = os.getenv("UPLOAD_SECRET", "")  # /me-upload uchun maxfiy kalit
+# /stories-upload uchun alohida kalit (bo'sh bo'lsa UPLOAD_SECRET ishlatiladi)
+STORIES_SECRET = os.getenv("STORIES_SECRET", "")
 GEMINI_CHUNK_SEC = int(os.getenv("GEMINI_CHUNK_SEC", "900"))     # 15 daqiqalik bo'laklar
 GEMINI_CHUNK_PAUSE = int(os.getenv("GEMINI_CHUNK_PAUSE", "30"))  # bo'laklar orasida kutish (s)
 # Interval bilan joylash navbati (restartdan keyin ham saqlanadi)

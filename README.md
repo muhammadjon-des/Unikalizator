@@ -57,3 +57,13 @@ Video **public** yoki **unlisted** bo'lishi kerak (Gemini private videoni ko'rma
 - `/navbat` — navbatni ko'rish, `/navbat_tozala` — bekor qilish. Trial limiti tugasa, nusxa 24 soatdan keyin qayta urinadi.
 - Joylashdan oldin bot so'raydi: **video ustiga AI yozuv** qo'yilsinmi. Rozi bo'lsangiz, har bir nusxaga boshqa hook + emoji (Montserrat ExtraBold, qora yumaloq fon).
 - **Muzika**: mp3/audio fayllarni botga yuboring (20 tagacha, `/data/music`da saqlanadi). Joylashdan oldin bot so'raydi — har nusxaga boshqa trek, ovoz saqlanadi, gap paytida muzika pasayadi. `/muzika`, `/muzika_tozala`.
+
+## Instagram Stories
+
+Bot stories'ni **faqat siz «✅ Joylash» bosganingizda** joylaydi. Oldin Telegram'ga ko'rik keladi.
+
+- Telegram'dan: `/stories` → rasm yoki videolarni tartib bilan (fayl qilib) tashlang → «Tayyor» → ko'rik → «✅ Joylash».
+- Kompyuterdan (mjon-stories skili): `POST /stories-upload`, sarlavhada `X-Secret: <STORIES_SECRET>`, multipart fayllar tartib bilan (01.jpg, 02.mp4 ...), ixtiyoriy `mavzu`. Ko'rik bot bilan yozishgan admin chat'iga boradi (avval `/start`).
+- Rasm 1080x1920 JPEG qilinadi (8 MB gacha). Video: MP4 H.264 + AAC, 3-60 s, 100 MB gacha.
+- Instagram API stories'ga **stiker (so'rovnoma, savol, havola), musiqa va caption qo'ymaydi**. Shunday stories'ni ilovadan qo'lda qo'ying.
+- Variables: `STORIES_SECRET` (bo'lmasa `UPLOAD_SECRET` ishlatiladi). Token va kalitlar faqat Railway'da turadi.
